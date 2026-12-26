@@ -1,0 +1,65 @@
+//! Carries out what the keys ask for. Owns the audio objects.
+use crate::audio::Audio;
+use crate::flyout::{self, Show};
+use crate::keys::{Action, WM_ACTION};
+use std::sync::mpsc;
+use windows::Win32::{
+    System::{Com::*, Threading::*},
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+pub const WM_VOLUME_CHANGED: u32 = WM_APP + 10;
+pub const WM_DEVICE_CHANGED: u32 = WM_APP + 11;
+
+fn run(ready: mpsc::Sender<u32>) {
+    let mut m = MSG::default();
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE); // creates the queue
+    }
+    let tid = unsafe { GetCurrentThreadId() };
+    let mut audio = Audio::new(tid).ok();
+    let _ = ready.send(tid);
+    while unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
+        let volume = match m.message {
+            WM_ACTION => {
+                let Some(action) = Action::from_u8(m.wParam.0 as u8) else { continue };
+                match action {
+                    Action::VolumeUp => audio.as_mut().and_then(|a| a.step(true)),
+                    Action::VolumeDown => audio.as_mut().and_then(|a| a.step(false)),
+                    Action::Mute => audio.as_mut().and_then(|a| a.toggle_mute()),
+                    Action::CapsLock | Action::NumLock => {
+                        let caps = action == Action::CapsLock;
+                        let key = if caps { VK_CAPITAL } else { VK_NUMLOCK };
+                        let on = unsafe { GetKeyState(key.0 as i32) } & 1 != 0;
+                        flyout::show(Show::Lock { caps, on });
+                        None
+                    }
+                    Action::PlayPause | Action::Next | Action::Prev | Action::Stop => None, // Task 5
+                }
+            }
+            WM_VOLUME_CHANGED => audio.as_mut().and_then(|a| a.changed_outside()),
+            WM_DEVICE_CHANGED => {
+                if let Some(a) = audio.as_mut() {
+                    a.reopen();
+                }
+                None
+            }
+            _ => {
+                unsafe { DispatchMessageW(&m) };
+                None
+            }
+        };
+        if let Some(v) = volume {
+            flyout::show(Show::Volume(v));
+        }
+    }
+}
+
+/// Returns the thread id once its message queue exists.
+pub fn start() -> u32 {
+    let (ready, wait) = mpsc::channel();
+    std::thread::spawn(move || run(ready));
+    wait.recv().unwrap_or(0)
+}
