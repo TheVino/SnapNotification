@@ -68,7 +68,7 @@ impl Default for Settings {
             accent: None,
             layout: Layout::Compact,
             size: 100,
-            opacity: 100,
+            opacity: 70,
             radius: 8,
             time_ms: 2500,
             show_volume: true,

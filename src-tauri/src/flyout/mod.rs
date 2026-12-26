@@ -1,0 +1,377 @@
+//! The flyout: its own thread, a window that never takes focus, and its timing.
+mod draw;
+mod place;
+mod slot;
+
+pub use slot::Show;
+
+use crate::settings::Settings;
+use crate::theme::{self, Theme};
+use draw::{Fonts, Gpu};
+use place::Rect;
+use slot::Slot;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
+use std::sync::{Mutex, MutexGuard, mpsc};
+use std::time::Instant;
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::{LibraryLoader::GetModuleHandleW, Threading::*},
+        UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::*,
+};
+
+const WM_WAKE: u32 = WM_APP + 20;
+const WM_APPLY: u32 = WM_APP + 21; // lparam: Box<Settings>
+const HIDE_TIMER: usize = 1;
+const FADE_IN_MS: f32 = 100.0;
+const FADE_OUT_MS: f32 = 200.0;
+
+static HWND_: AtomicIsize = AtomicIsize::new(0);
+static SLOT: Mutex<Slot> = Mutex::new(Slot::new());
+
+thread_local! {
+    static FLYOUT: RefCell<Option<Flyout>> = const { RefCell::new(None) };
+}
+
+fn hwnd() -> HWND {
+    HWND(HWND_.load(SeqCst) as *mut _)
+}
+fn slot() -> MutexGuard<'static, Slot> {
+    SLOT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// From any thread. Only the newest state of each kind is drawn.
+pub fn show(show: Show) {
+    if slot().store(show) {
+        let _ = unsafe { PostMessageW(Some(hwnd()), WM_WAKE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+struct Flyout {
+    hwnd: HWND,
+    settings: Settings,
+    theme: Theme,
+    fonts: Fonts,
+    gpu: Option<Gpu>,
+    current: Option<Show>,
+    /// 0 is hidden, 1 is fully shown.
+    alpha: f32,
+    /// Where alpha is heading, and since when it moves.
+    target: f32,
+    ticked: Instant,
+    hovered: bool,
+}
+
+struct Monitor {
+    work: Rect,
+    scale: f32,
+    /// Device path, stable across restarts.
+    id: String,
+}
+
+/// The one that holds the foreground window: where the game is.
+fn monitor() -> Monitor {
+    unsafe {
+        let handle = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let _ = GetMonitorInfoW(handle, &mut info as *mut _ as *mut MONITORINFO);
+        let r = info.monitorInfo.rcWork;
+        let (mut dpi, mut dpi_y) = (96, 96);
+        let _ = GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+        let mut device =
+            DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        let name = PCWSTR(info.szDevice.as_ptr());
+        let _ = EnumDisplayDevicesW(name, 0, &mut device, EDD_GET_DEVICE_INTERFACE_NAME);
+        let end = device.DeviceID.iter().position(|c| *c == 0).unwrap_or(0);
+        Monitor {
+            work: Rect { l: r.left, t: r.top, r: r.right, b: r.bottom },
+            scale: dpi as f32 / 96.0,
+            id: String::from_utf16_lossy(&device.DeviceID[..end]),
+        }
+    }
+}
+
+fn theme_for(settings: &Settings) -> Theme {
+    let dark = theme::windows_dark();
+    // The accent shade must suit the theme's own background, not the Windows one.
+    let dark_theme = Theme::from_settings(settings, dark, [0; 3]).dark;
+    Theme::from_settings(settings, dark, theme::windows_accent(dark_theme))
+}
+
+impl Flyout {
+    fn wanted(&self, show: &Show) -> bool {
+        match show {
+            Show::Volume(_) => self.settings.show_volume,
+            Show::Lock { .. } => self.settings.show_locks,
+        }
+    }
+
+    fn wake(&mut self) {
+        let shows = slot().take();
+        if let Some(show) = shows.into_iter().rfind(|s| self.wanted(s)) {
+            self.current = Some(show);
+            self.render();
+            self.fade_to(1.0);
+            self.restart_timer();
+        }
+    }
+
+    /// Draws the current state and puts the window in place, still at its current alpha.
+    fn render(&mut self) {
+        let Some(show) = &self.current else { return };
+        let m = monitor();
+        let scale = m.scale * self.theme.size as f32 / 100.0;
+        let (w, h) = draw::size_for(show);
+        let size = ((w * scale).round() as i32, (h * scale).round() as i32);
+        let spot = self.settings.positions.get(&m.id).copied().unwrap_or(place::DEFAULT);
+        let (x, y) = place::place(m.work, size, &spot);
+        let pixels = (size.0 as u32, size.1 as u32);
+        for _ in 0..2 {
+            if self.gpu.is_none() {
+                self.gpu = Gpu::new(self.hwnd, pixels).ok();
+            }
+            let Some(gpu) = &mut self.gpu else { return };
+            if gpu.draw(pixels, scale, &self.fonts, &self.theme, self.settings.lang, show).is_ok() {
+                break;
+            }
+            self.gpu = None; // device lost: build it again, once
+        }
+        let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, size.0, size.1, flags) };
+    }
+
+    fn fade_to(&mut self, target: f32) {
+        if self.target != target {
+            self.target = target;
+            self.ticked = Instant::now();
+        }
+        if target == 1.0 && !unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+            self.alpha = 0.2; // the first frame must already be visible
+            self.set_alpha();
+            let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+        }
+    }
+
+    fn fading(&self) -> bool {
+        self.alpha != self.target
+    }
+
+    /// One frame of the fade.
+    fn tick(&mut self) {
+        let ms = self.ticked.elapsed().as_secs_f32() * 1000.0;
+        self.ticked = Instant::now();
+        self.alpha = if self.target > self.alpha {
+            (self.alpha + ms / FADE_IN_MS).min(1.0)
+        } else {
+            (self.alpha - ms / FADE_OUT_MS).max(0.0)
+        };
+        self.set_alpha();
+        if self.alpha == 0.0 {
+            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            self.current = None;
+            self.hovered = false;
+        }
+    }
+
+    fn set_alpha(&self) {
+        let alpha = (self.alpha * 255.0) as u8;
+        let _ = unsafe { SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA) };
+    }
+
+    fn restart_timer(&self) {
+        unsafe { SetTimer(Some(self.hwnd), HIDE_TIMER, self.settings.time_ms, None) };
+    }
+
+    fn timer(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), HIDE_TIMER) };
+        if !self.hovered {
+            self.fade_to(0.0);
+        }
+    }
+
+    fn hover(&mut self) {
+        if !self.hovered {
+            self.hovered = true;
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = unsafe { TrackMouseEvent(&mut track) };
+            self.fade_to(1.0);
+        }
+    }
+
+    fn apply(&mut self, settings: Settings) {
+        self.settings = settings;
+        self.restyle();
+    }
+
+    /// After a change of settings, or of the Windows colors.
+    fn restyle(&mut self) {
+        self.theme = theme_for(&self.settings);
+        let t = self.theme.clone();
+        let corner = match t.radius {
+            _ if !t.backdrop => DWMWCP_DONOTROUND,
+            0 => DWMWCP_DONOTROUND,
+            4 => DWMWCP_ROUNDSMALL,
+            _ => DWMWCP_ROUND,
+        };
+        let backdrop = if t.backdrop { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+        let set = |what, value: i32| unsafe {
+            DwmSetWindowAttribute(self.hwnd, what, &value as *const _ as *const _, 4)
+        };
+        // Windows 10 refuses the first two. Then the flyout is a plain rectangle in the theme color.
+        let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, corner.0);
+        let acrylic = set(DWMWA_SYSTEMBACKDROP_TYPE, backdrop.0).is_ok();
+        let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, t.dark as i32);
+        if t.backdrop && !acrylic {
+            self.theme.background[3] = 255;
+        }
+        let glass = if t.backdrop && acrylic { -1 } else { 0 };
+        let margins = MARGINS {
+            cxLeftWidth: glass,
+            cxRightWidth: glass,
+            cyTopHeight: glass,
+            cyBottomHeight: glass,
+        };
+        let _ = unsafe { DwmExtendFrameIntoClientArea(self.hwnd, &margins) };
+        self.render();
+    }
+}
+
+fn with(f: impl FnOnce(&mut Flyout)) {
+    FLYOUT.with(|cell| {
+        // Some Win32 calls send messages back into the window procedure; those nested ones can wait.
+        if let Ok(mut flyout) = cell.try_borrow_mut()
+            && let Some(flyout) = flyout.as_mut()
+        {
+            f(flyout);
+        }
+    });
+}
+
+extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_WAKE => with(Flyout::wake),
+        WM_TIMER => with(Flyout::timer),
+        WM_MOUSEMOVE => with(Flyout::hover),
+        WM_MOUSELEAVE => with(|f| {
+            f.hovered = false;
+            f.restart_timer();
+        }),
+        WM_APPLY => {
+            // SAFETY: `apply` made this box and posted it exactly once.
+            let settings = unsafe { Box::from_raw(l.0 as *mut Settings) };
+            with(|f| f.apply(*settings));
+        }
+        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => with(Flyout::restyle),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        // Windows draws acrylic only behind active windows, and this one never is.
+        WM_NCACTIVATE => return unsafe { DefWindowProcW(hwnd, m, WPARAM(1), LPARAM(-1)) },
+        WM_NCCALCSIZE => {}
+        _ => return unsafe { DefWindowProcW(hwnd, m, w, l) },
+    }
+    LRESULT(0)
+}
+
+fn run(settings: Settings, ready: mpsc::Sender<()>) -> Result<()> {
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let module: HINSTANCE = GetModuleHandleW(None)?.into();
+        let class = w!("SnapNotificationFlyout");
+        let cursor = LoadCursorW(None, IDC_ARROW)?;
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: module,
+            lpszClassName: class,
+            hCursor: cursor,
+            ..Default::default()
+        });
+        let ex = WS_EX_TOOLWINDOW
+            | WS_EX_TOPMOST
+            | WS_EX_NOACTIVATE
+            | WS_EX_LAYERED
+            | WS_EX_NOREDIRECTIONBITMAP;
+        let hwnd =
+            CreateWindowExW(ex, class, None, WS_POPUP, 0, 0, 1, 1, None, None, Some(module), None)?;
+        let mut flyout = Flyout {
+            hwnd,
+            theme: theme_for(&settings),
+            settings,
+            fonts: Fonts::new()?,
+            gpu: None,
+            // The first drawing is the slowest one, so do it now, hidden.
+            current: Some(Show::Volume(Default::default())),
+            alpha: 0.0,
+            target: 0.0,
+            ticked: Instant::now(),
+            hovered: false,
+        };
+        flyout.restyle();
+        flyout.current = None;
+        FLYOUT.set(Some(flyout));
+        DefWindowProcW(hwnd, WM_NCACTIVATE, WPARAM(1), LPARAM(-1));
+        HWND_.store(hwnd.0 as isize, SeqCst);
+        let _ = ready.send(());
+
+        let mut m = MSG::default();
+        loop {
+            let fading = FLYOUT.with_borrow(|f| f.as_ref().is_some_and(Flyout::fading));
+            if fading {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                with(Flyout::tick);
+                if DwmFlush().is_err() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            } else if GetMessageW(&mut m, None, 0, 0).as_bool() {
+                DispatchMessageW(&m);
+            } else {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Returns once the window exists and has drawn one hidden frame.
+pub fn start(settings: Settings) {
+    let (ready, wait) = mpsc::channel();
+    std::thread::spawn(move || run(settings, ready));
+    let _ = wait.recv();
+}
+
+/// Redraws with these settings.
+pub fn apply(settings: Settings) {
+    let boxed = Box::into_raw(Box::new(settings));
+    if unsafe { PostMessageW(Some(hwnd()), WM_APPLY, WPARAM(0), LPARAM(boxed as isize)) }.is_err() {
+        // SAFETY: the message was not sent, so the box is still ours.
+        drop(unsafe { Box::from_raw(boxed) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::VolumeState;
+
+    /// Not a check, a way to look: `SNAP=<settings json> cargo test --lib look -- --ignored`
+    #[test]
+    #[ignore]
+    fn look() {
+        let json = std::env::var("SNAP").unwrap_or_default();
+        start(crate::settings::parse(&json, crate::settings::Lang::Pt));
+        show(Show::Volume(VolumeState { percent: 46, muted: false }));
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        show(Show::Lock { caps: true, on: true });
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+}
