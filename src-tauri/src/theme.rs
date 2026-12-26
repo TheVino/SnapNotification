@@ -26,6 +26,8 @@ struct ThemeColors {
     text: [u8; 3],
     text_dim: [u8; 3],
     track: [u8; 3],
+    /// None: the Windows accent.
+    accent: Option<[u8; 3]>,
 }
 
 const LIGHT: ThemeColors = ThemeColors {
@@ -35,6 +37,7 @@ const LIGHT: ThemeColors = ThemeColors {
     text: [26, 26, 26],
     text_dim: [92, 92, 92],
     track: [150, 150, 150],
+    accent: None,
 };
 const DARK: ThemeColors = ThemeColors {
     id: "dark",
@@ -43,8 +46,84 @@ const DARK: ThemeColors = ThemeColors {
     text: [255, 255, 255],
     text_dim: [200, 200, 200],
     track: [120, 120, 120],
+    accent: None,
 };
-const THEMES: &[ThemeColors] = &[LIGHT, DARK];
+const THEMES: &[ThemeColors] = &[
+    LIGHT,
+    DARK,
+    ThemeColors {
+        id: "midnight",
+        dark: true,
+        background: [17, 24, 39],
+        text: [243, 244, 246],
+        text_dim: [174, 184, 200],
+        track: [100, 116, 139],
+        accent: Some([96, 165, 250]),
+    },
+    ThemeColors {
+        id: "black",
+        dark: true,
+        background: [0, 0, 0],
+        text: [255, 255, 255],
+        text_dim: [184, 184, 184],
+        track: [107, 107, 107],
+        accent: Some([255, 255, 255]),
+    },
+    ThemeColors {
+        id: "arctic",
+        dark: true,
+        background: [43, 52, 66],
+        text: [236, 241, 248],
+        text_dim: [185, 198, 216],
+        track: [116, 131, 154],
+        accent: Some([127, 208, 224]),
+    },
+    ThemeColors {
+        id: "forest",
+        dark: true,
+        background: [22, 38, 30],
+        text: [237, 246, 240],
+        text_dim: [169, 196, 180],
+        track: [95, 127, 110],
+        accent: Some([95, 211, 141]),
+    },
+    ThemeColors {
+        id: "grape",
+        dark: true,
+        background: [36, 26, 53],
+        text: [245, 240, 252],
+        text_dim: [195, 179, 220],
+        track: [127, 108, 160],
+        accent: Some([195, 155, 255]),
+    },
+    ThemeColors {
+        id: "ember",
+        dark: true,
+        background: [42, 26, 22],
+        text: [255, 243, 238],
+        text_dim: [217, 185, 174],
+        track: [147, 112, 95],
+        accent: Some([255, 138, 91]),
+    },
+    ThemeColors {
+        id: "sand",
+        dark: false,
+        background: [244, 236, 221],
+        text: [51, 41, 27],
+        text_dim: [106, 91, 69],
+        track: [163, 147, 122],
+        accent: Some([180, 84, 10]),
+    },
+    ThemeColors {
+        id: "rose",
+        dark: false,
+        background: [252, 233, 238],
+        text: [58, 26, 37],
+        text_dim: [124, 74, 91],
+        track: [185, 135, 151],
+        accent: Some([194, 37, 92]),
+    },
+];
 
 fn rgba([r, g, b]: [u8; 3], a: u8) -> [u8; 4] {
     [r, g, b, a]
@@ -59,7 +138,7 @@ impl Theme {
             text: rgba(c.text, 255),
             text_dim: rgba(c.text_dim, 255),
             track: rgba(c.track, 255),
-            accent: rgba(s.accent.unwrap_or(windows_accent), 255),
+            accent: rgba(s.accent.or(c.accent).unwrap_or(windows_accent), 255),
             dark: c.dark,
             backdrop: matches!(s.radius, 0 | 4 | 8),
             radius: s.radius,
@@ -131,11 +210,24 @@ mod tests {
 
     #[test]
     fn text_is_readable() {
-        for id in ["light", "dark"] {
+        for id in THEMES.iter().map(|t| t.id) {
             let t = theme(id, true);
             assert!(contrast(t.text, t.background) >= 4.5, "{id} text");
             assert!(contrast(t.text_dim, t.background) >= 4.5, "{id} dim text");
         }
+    }
+
+    #[test]
+    fn theme_ids_are_unique() {
+        let ids: std::collections::BTreeSet<_> = THEMES.iter().map(|t| t.id).collect();
+        assert_eq!((ids.len(), THEMES.len()), (10, 10));
+    }
+
+    #[test]
+    fn a_theme_brings_its_own_accent_unless_one_was_chosen() {
+        assert_eq!(theme("forest", true).accent, [95, 211, 141, 255]);
+        let s = Settings { theme: "forest".into(), accent: Some([1, 2, 3]), ..Settings::default() };
+        assert_eq!(Theme::from_settings(&s, true, BLUE).accent, [1, 2, 3, 255]);
     }
 
     #[test]
