@@ -6,6 +6,7 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("caps_off", "Caps Lock desativado", "Caps Lock off"),
     ("num_on", "Num Lock ativado", "Num Lock on"),
     ("num_off", "Num Lock desativado", "Num Lock off"),
+    ("media", "Mídia", "Media"),
     ("quit", "Sair", "Quit"),
 ];
 

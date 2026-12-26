@@ -1,0 +1,280 @@
+//! The current media session (what Windows shows as "now playing").
+//! Every slow call finishes on a Windows pool thread and posts its result, so a stuck player
+//! cannot hold back a volume key.
+use crate::flyout::{self, Show};
+use crate::keys::{Action, HAS_SESSION};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::SeqCst;
+use windows::{
+    Foundation::TypedEventHandler,
+    Media::Control::{
+        GlobalSystemMediaTransportControlsSession as Session,
+        GlobalSystemMediaTransportControlsSessionManager as Manager,
+        GlobalSystemMediaTransportControlsSessionMediaProperties as Properties,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+    },
+    Storage::Streams::{DataReader, IRandomAccessStreamWithContentType},
+    Win32::{
+        Foundation::*,
+        Graphics::Imaging::*,
+        System::Com::*,
+        UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP},
+    },
+    core::*,
+};
+
+pub const WM_MEDIA: u32 = WM_APP + 12; // lparam: Box<Event>
+
+/// Premultiplied BGRA pixels.
+#[derive(Debug, PartialEq)]
+pub struct Cover {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaState {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub can_prev: bool,
+    pub can_next: bool,
+    pub cover: Option<Arc<Cover>>,
+}
+
+pub enum Event {
+    Ready(Manager),
+    SessionChanged,
+    PropertiesChanged,
+    PlaybackChanged,
+    /// The number tells answers for an older session or track from current ones.
+    Text(u32, String, String),
+    Cover(u32, Option<Cover>),
+}
+
+#[derive(Clone, Copy)]
+struct Post(u32);
+impl Post {
+    fn send(self, event: Event) {
+        let boxed = Box::into_raw(Box::new(event));
+        let sent =
+            unsafe { PostThreadMessageW(self.0, WM_MEDIA, WPARAM(0), LPARAM(boxed as isize)) };
+        if sent.is_err() {
+            // SAFETY: the message was not sent, so the box is still ours.
+            drop(unsafe { Box::from_raw(boxed) });
+        }
+    }
+}
+
+pub struct Media {
+    post: Post,
+    manager: Option<Manager>,
+    session: Option<(Session, i64, i64)>,
+    request: u32,
+    state: MediaState,
+}
+
+impl Media {
+    /// `tid`: the thread that gets WM_MEDIA and calls `handle`.
+    pub fn new(tid: u32) -> Self {
+        let post = Post(tid);
+        if let Ok(asked) = Manager::RequestAsync() {
+            let _ = asked.when(move |r| {
+                if let Ok(manager) = r {
+                    post.send(Event::Ready(manager));
+                }
+            });
+        }
+        Media { post, manager: None, session: None, request: 0, state: MediaState::default() }
+    }
+
+    /// `message` is the lparam of a WM_MEDIA message, used once.
+    pub fn handle(&mut self, message: LPARAM) {
+        // SAFETY: only Post::send sends WM_MEDIA, always with a boxed Event.
+        match *unsafe { Box::from_raw(message.0 as *mut Event) } {
+            Event::Ready(manager) => {
+                let post = self.post;
+                let changed = TypedEventHandler::new(move |_, _| {
+                    post.send(Event::SessionChanged);
+                    Ok(())
+                });
+                let _ = manager.CurrentSessionChanged(&changed);
+                self.manager = Some(manager);
+                self.follow_session();
+            }
+            Event::SessionChanged => self.follow_session(),
+            Event::PropertiesChanged => self.ask_properties(),
+            Event::PlaybackChanged => {
+                self.read_playback();
+                self.publish();
+            }
+            Event::Text(request, title, artist) if request == self.request => {
+                if title != self.state.title || artist != self.state.artist {
+                    self.state.cover = None; // the new one is on its way
+                }
+                self.state.title = title;
+                self.state.artist = artist;
+                self.publish();
+            }
+            Event::Cover(request, cover) if request == self.request => {
+                self.state.cover = cover.map(Arc::new);
+                self.publish();
+            }
+            Event::Text(..) | Event::Cover(..) => {}
+        }
+    }
+
+    fn follow_session(&mut self) {
+        if let Some((old, properties, playback)) = self.session.take() {
+            let _ = old.RemoveMediaPropertiesChanged(properties);
+            let _ = old.RemovePlaybackInfoChanged(playback);
+        }
+        self.state = MediaState::default();
+        self.request += 1;
+        let session = self.manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+        HAS_SESSION.store(session.is_some(), SeqCst);
+        if let Some(session) = session {
+            let post = self.post;
+            let properties =
+                session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                    post.send(Event::PropertiesChanged);
+                    Ok(())
+                }));
+            let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                post.send(Event::PlaybackChanged);
+                Ok(())
+            }));
+            self.session = Some((session, properties.unwrap_or(0), playback.unwrap_or(0)));
+            self.read_playback();
+            self.ask_properties();
+        }
+        self.publish();
+    }
+
+    fn publish(&self) {
+        flyout::show(Show::MediaInfo(self.session.is_some().then(|| self.state.clone())));
+    }
+
+    fn read_playback(&mut self) {
+        let Some((session, ..)) = &self.session else { return };
+        if let Ok(info) = session.GetPlaybackInfo() {
+            self.state.playing = info.PlaybackStatus() == Ok(Status::Playing);
+            if let Ok(controls) = info.Controls() {
+                self.state.can_prev = controls.IsPreviousEnabled().unwrap_or(false);
+                self.state.can_next = controls.IsNextEnabled().unwrap_or(false);
+            }
+        }
+    }
+
+    fn ask_properties(&mut self) {
+        let Some((session, ..)) = &self.session else { return };
+        self.request += 1;
+        let (post, request) = (self.post, self.request);
+        if let Ok(asked) = session.TryGetMediaPropertiesAsync() {
+            let _ = asked.when(move |r| {
+                if let Ok(p) = r {
+                    let text =
+                        |s: Result<HSTRING>| s.map(|s| s.to_string_lossy()).unwrap_or_default();
+                    post.send(Event::Text(request, text(p.Title()), text(p.Artist())));
+                    if load_cover(&p, post, request).is_err() {
+                        post.send(Event::Cover(request, None));
+                    }
+                }
+            });
+        }
+    }
+
+    /// Starts the command and does not wait for the player.
+    pub fn command(&self, action: Action) {
+        let Some((session, ..)) = &self.session else { return };
+        let _ = match action {
+            Action::PlayPause => session.TryTogglePlayPauseAsync(),
+            Action::Next => session.TrySkipNextAsync(),
+            Action::Prev => session.TrySkipPreviousAsync(),
+            Action::Stop => session.TryStopAsync(),
+            _ => return,
+        };
+    }
+}
+
+fn load_cover(properties: &Properties, post: Post, request: u32) -> Result<()> {
+    properties.Thumbnail()?.OpenReadAsync()?.when(move |stream| {
+        let reading = stream.and_then(|s| read_cover(s, post, request));
+        if reading.is_err() {
+            post.send(Event::Cover(request, None));
+        }
+    })
+}
+
+fn read_cover(stream: IRandomAccessStreamWithContentType, post: Post, request: u32) -> Result<()> {
+    const MAX_BYTES: u64 = 16 << 20;
+    let size = stream.Size()?;
+    if size == 0 || size > MAX_BYTES {
+        return Err(E_INVALIDARG.into());
+    }
+    let reader = DataReader::CreateDataReader(&stream)?;
+    reader.LoadAsync(size as u32)?.when(move |loaded| {
+        let cover = loaded.and_then(|n| {
+            let mut bytes = vec![0; n as usize];
+            reader.ReadBytes(&mut bytes)?;
+            decode(&bytes)
+        });
+        post.send(Event::Cover(request, cover.ok()));
+    })
+}
+
+/// Any image format Windows knows, scaled down to what the largest flyout can show.
+fn decode(bytes: &[u8]) -> Result<Cover> {
+    const MAX_SIDE: u32 = 600;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let frame = wic
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?
+            .GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        if w == 0 || h == 0 {
+            return Err(E_INVALIDARG.into());
+        }
+        let shrink = (MAX_SIDE as f32 / w.max(h) as f32).min(1.0);
+        let fit = |side: u32| ((side as f32 * shrink) as u32).max(1);
+        let (width, height) = (fit(w), fit(h));
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(&frame, width, height, WICBitmapInterpolationModeFant)?;
+        let bgra = wic.CreateFormatConverter()?;
+        bgra.Initialize(
+            &scaler,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        bgra.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
+        Ok(Cover { width, height, pixels })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_and_shrinks_a_cover() {
+        let c = decode(include_bytes!("../icons/icon.png")).unwrap();
+        assert!(c.width > 0 && c.width <= 600 && c.height <= 600);
+        assert_eq!(c.pixels.len(), (c.width * c.height * 4) as usize);
+    }
+
+    #[test]
+    fn a_broken_image_is_an_error_not_a_crash() {
+        assert!(decode(b"").is_err());
+        assert!(decode(b"not an image").is_err());
+    }
+}

@@ -1,0 +1,106 @@
+//! Where things are in the media flyout, in DIPs. Drawing and clicks share these areas.
+use crate::keys::Action;
+use crate::settings::Layout;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub struct MediaLayout {
+    pub size: (f32, f32),
+    pub cover: Area,
+    pub title: Area,
+    pub artist: Area,
+    /// Same order as BUTTONS.
+    pub buttons: [Area; 3],
+}
+
+pub const BUTTONS: [Action; 3] = [Action::Prev, Action::PlayPause, Action::Next];
+
+fn row(x: f32, y: f32, side: f32, gap: f32) -> [Area; 3] {
+    [0.0, 1.0, 2.0].map(|n| Area { x: x + n * (side + gap), y, w: side, h: side })
+}
+
+pub fn media(layout: Layout) -> MediaLayout {
+    match layout {
+        Layout::Compact => MediaLayout {
+            size: (380.0, 80.0),
+            cover: Area { x: 12.0, y: 12.0, w: 56.0, h: 56.0 },
+            title: Area { x: 80.0, y: 18.0, w: 172.0, h: 22.0 },
+            artist: Area { x: 80.0, y: 40.0, w: 172.0, h: 20.0 },
+            buttons: row(260.0, 24.0, 32.0, 6.0),
+        },
+        Layout::Large => MediaLayout {
+            size: (300.0, 390.0),
+            cover: Area { x: 12.0, y: 12.0, w: 276.0, h: 276.0 },
+            title: Area { x: 16.0, y: 296.0, w: 268.0, h: 22.0 },
+            artist: Area { x: 16.0, y: 318.0, w: 268.0, h: 20.0 },
+            buttons: row(84.0, 344.0, 36.0, 12.0),
+        },
+    }
+}
+
+/// `at` in pixels from the top left of the flyout.
+pub fn hit(layout: Layout, scale: f32, at: (i32, i32)) -> Option<Action> {
+    let (x, y) = (at.0 as f32 / scale, at.1 as f32 / scale);
+    let inside = |a: &Area| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h;
+    let index = media(layout).buttons.iter().position(inside)?;
+    Some(BUTTONS[index])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn center(r: Area) -> (i32, i32) {
+        ((r.x + r.w / 2.0).round() as i32, (r.y + r.h / 2.0).round() as i32)
+    }
+
+    #[test]
+    fn buttons_answer_at_their_center_at_every_size() {
+        for layout in [Layout::Compact, Layout::Large] {
+            let m = media(layout);
+            for scale in [0.75, 1.0, 2.0] {
+                for (area, action) in m.buttons.iter().zip(BUTTONS) {
+                    let (x, y) = center(*area);
+                    let at = ((x as f32 * scale) as i32, (y as f32 * scale) as i32);
+                    assert_eq!(hit(layout, scale, at), Some(action), "{layout:?} {scale}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn everything_else_is_not_a_button() {
+        for layout in [Layout::Compact, Layout::Large] {
+            let m = media(layout);
+            assert_eq!(hit(layout, 1.0, center(m.cover)), None);
+            let gap = (m.buttons[0].x + m.buttons[0].w + m.buttons[1].x) / 2.0;
+            assert_eq!(hit(layout, 1.0, (gap as i32, center(m.buttons[0]).1)), None);
+            assert_eq!(hit(layout, 1.0, (-5, -5)), None);
+        }
+    }
+
+    #[test]
+    fn nothing_overlaps_or_leaves_the_flyout() {
+        for layout in [Layout::Compact, Layout::Large] {
+            let m = media(layout);
+            let mut all = vec![m.cover, m.title, m.artist];
+            all.extend(m.buttons);
+            for (i, a) in all.iter().enumerate() {
+                assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= m.size.0 && a.y + a.h <= m.size.1);
+                for b in &all[i + 1..] {
+                    let apart = a.x + a.w <= b.x
+                        || b.x + b.w <= a.x
+                        || a.y + a.h <= b.y
+                        || b.y + b.h <= a.y;
+                    assert!(apart, "{a:?} {b:?}");
+                }
+            }
+        }
+    }
+}

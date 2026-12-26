@@ -1,13 +1,17 @@
 //! The flyout: its own thread, a window that never takes focus, and its timing.
 mod draw;
+mod layout;
 mod place;
 mod slot;
 
 pub use slot::Show;
 
+use crate::audio::VolumeState;
+use crate::keys::{self, Action};
+use crate::media::MediaState;
 use crate::settings::Settings;
 use crate::theme::{self, Theme};
-use draw::{Fonts, Gpu};
+use draw::{Fonts, Gpu, View};
 use place::Rect;
 use slot::Slot;
 use std::cell::RefCell;
@@ -64,6 +68,14 @@ struct Flyout {
     target: f32,
     ticked: Instant,
     hovered: bool,
+    media: Option<MediaState>,
+    /// The button under the pointer.
+    button: Option<Action>,
+    /// The one the mouse went down on.
+    pressed: Option<Action>,
+    scale: f32,
+    /// Pointer position when the flyout appeared.
+    pointer: POINT,
 }
 
 struct Monitor {
@@ -108,39 +120,89 @@ impl Flyout {
         match show {
             Show::Volume(_) => self.settings.show_volume,
             Show::Lock { .. } => self.settings.show_locks,
+            Show::Media => self.settings.show_media && self.media.is_some(),
+            Show::MediaInfo(_) => false,
         }
     }
 
     fn wake(&mut self) {
-        let shows = slot().take();
-        if let Some(show) = shows.into_iter().rfind(|s| self.wanted(s)) {
-            self.current = Some(show);
+        let mut shows = slot().take();
+        let mut news = false;
+        shows.retain_mut(|s| {
+            let Show::MediaInfo(info) = s else { return true };
+            self.media = info.take();
+            news = true;
+            false
+        });
+        if news && self.current == Some(Show::Media) && self.media.is_none() {
+            self.fade_to(0.0); // the player closed; keep the last picture while fading
+            return;
+        }
+        let Some(show) = shows.into_iter().rfind(|s| self.wanted(s)) else {
+            if news {
+                self.render(); // nothing happens while hidden
+            }
+            return;
+        };
+        {
+            // A media key right after a volume key: the media is already there, keep the volume row.
+            let keep = show == Show::Media && matches!(self.current, Some(Show::Volume(_)));
+            if !keep {
+                self.current = Some(show);
+            }
             self.render();
             self.fade_to(1.0);
             self.restart_timer();
         }
     }
 
+    fn view(&self) -> Option<View<'_>> {
+        let media = self.media.as_ref().filter(|_| self.settings.show_media);
+        let with_media = |media, volume| View::Media { media, volume, hovered: self.button };
+        Some(match self.current.as_ref()? {
+            Show::Volume(v) => media.map_or(View::Volume(*v), |m| with_media(m, Some(*v))),
+            Show::Lock { caps, on } => View::Lock { caps: *caps, on: *on },
+            Show::Media => with_media(media?, None::<VolumeState>),
+            Show::MediaInfo(_) => return None,
+        })
+    }
+
+    fn button_at(&self, l: LPARAM) -> Option<Action> {
+        let Some(View::Media { media, .. }) = self.view() else { return None };
+        let at = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
+        layout::hit(self.theme.layout, self.scale, at).filter(|a| match a {
+            Action::Prev => media.can_prev,
+            Action::Next => media.can_next,
+            _ => true,
+        })
+    }
+
     /// Draws the current state and puts the window in place, still at its current alpha.
     fn render(&mut self) {
-        let Some(show) = &self.current else { return };
+        let mut gpu = self.gpu.take();
+        let Some(view) = self.view() else {
+            self.gpu = gpu;
+            return;
+        };
         let m = monitor();
         let scale = m.scale * self.theme.size as f32 / 100.0;
-        let (w, h) = draw::size_for(show);
+        let (w, h) = view.size(self.theme.layout);
         let size = ((w * scale).round() as i32, (h * scale).round() as i32);
         let spot = self.settings.positions.get(&m.id).copied().unwrap_or(place::DEFAULT);
         let (x, y) = place::place(m.work, size, &spot);
         let pixels = (size.0 as u32, size.1 as u32);
         for _ in 0..2 {
-            if self.gpu.is_none() {
-                self.gpu = Gpu::new(self.hwnd, pixels).ok();
+            if gpu.is_none() {
+                gpu = Gpu::new(self.hwnd, pixels).ok();
             }
-            let Some(gpu) = &mut self.gpu else { return };
-            if gpu.draw(pixels, scale, &self.fonts, &self.theme, self.settings.lang, show).is_ok() {
+            let Some(g) = &mut gpu else { return };
+            if g.draw(pixels, scale, &self.fonts, &self.theme, self.settings.lang, &view).is_ok() {
                 break;
             }
-            self.gpu = None; // device lost: build it again, once
+            gpu = None; // device lost: build it again, once
         }
+        self.gpu = gpu;
+        self.scale = scale;
         let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, size.0, size.1, flags) };
     }
@@ -153,6 +215,7 @@ impl Flyout {
         if target == 1.0 && !unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
             self.alpha = 0.2; // the first frame must already be visible
             self.set_alpha();
+            let _ = unsafe { GetCursorPos(&mut self.pointer) };
             let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
         }
     }
@@ -175,6 +238,7 @@ impl Flyout {
             let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
             self.current = None;
             self.hovered = false;
+            self.button = None;
         }
     }
 
@@ -194,7 +258,19 @@ impl Flyout {
         }
     }
 
-    fn hover(&mut self) {
+    fn hover(&mut self, l: LPARAM) {
+        // A flyout that appears under a resting pointer gets a move message too. That is not a hover:
+        // it would never hide.
+        let mut now = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut now) };
+        if !self.hovered && now == self.pointer {
+            return;
+        }
+        let button = self.button_at(l);
+        if button != self.button {
+            self.button = button;
+            self.render();
+        }
         if !self.hovered {
             self.hovered = true;
             let mut track = TRACKMOUSEEVENT {
@@ -205,6 +281,23 @@ impl Flyout {
             };
             let _ = unsafe { TrackMouseEvent(&mut track) };
             self.fade_to(1.0);
+        }
+    }
+
+    fn leave(&mut self) {
+        self.hovered = false;
+        self.pressed = None;
+        if self.button.take().is_some() {
+            self.render();
+        }
+        self.restart_timer();
+    }
+
+    /// A click counts when the button goes down and up on the same place.
+    fn release(&mut self, l: LPARAM) {
+        let pressed = self.pressed.take();
+        if pressed.is_some() && pressed == self.button_at(l) {
+            pressed.into_iter().for_each(keys::send);
         }
     }
 
@@ -261,11 +354,10 @@ extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
     match m {
         WM_WAKE => with(Flyout::wake),
         WM_TIMER => with(Flyout::timer),
-        WM_MOUSEMOVE => with(Flyout::hover),
-        WM_MOUSELEAVE => with(|f| {
-            f.hovered = false;
-            f.restart_timer();
-        }),
+        WM_MOUSEMOVE => with(|f| f.hover(l)),
+        WM_MOUSELEAVE => with(Flyout::leave),
+        WM_LBUTTONDOWN => with(|f| f.pressed = f.button_at(l)),
+        WM_LBUTTONUP => with(|f| f.release(l)),
         WM_APPLY => {
             // SAFETY: `apply` made this box and posted it exactly once.
             let settings = unsafe { Box::from_raw(l.0 as *mut Settings) };
@@ -314,6 +406,11 @@ fn run(settings: Settings, ready: mpsc::Sender<()>) -> Result<()> {
             target: 0.0,
             ticked: Instant::now(),
             hovered: false,
+            media: None,
+            button: None,
+            pressed: None,
+            scale: 1.0,
+            pointer: POINT::default(),
         };
         flyout.restyle();
         flyout.current = None;
@@ -372,6 +469,25 @@ mod tests {
         show(Show::Volume(VolumeState { percent: 46, muted: false }));
         std::thread::sleep(std::time::Duration::from_millis(1500));
         show(Show::Lock { caps: true, on: true });
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let long =
+            "A title that is much too long to fit on a single line of any layout of the flyout";
+        let mut media = MediaState {
+            title: long.into(),
+            artist: "Artist".into(),
+            playing: true,
+            ..Default::default()
+        };
+        media.can_next = true;
+        show(Show::MediaInfo(Some(media.clone())));
+        show(Show::Media);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let pixels = [40, 90, 200, 255].repeat(64 * 36);
+        media.cover =
+            Some(std::sync::Arc::new(crate::media::Cover { width: 64, height: 36, pixels }));
+        media.title = String::new();
+        show(Show::MediaInfo(Some(media)));
+        show(Show::Volume(VolumeState { percent: 80, muted: true }));
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
 }

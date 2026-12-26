@@ -2,6 +2,7 @@
 use crate::audio::Audio;
 use crate::flyout::{self, Show};
 use crate::keys::{Action, WM_ACTION};
+use crate::media::{Media, WM_MEDIA};
 use std::sync::mpsc;
 use windows::Win32::{
     System::{Com::*, Threading::*},
@@ -20,6 +21,7 @@ fn run(ready: mpsc::Sender<u32>) {
     }
     let tid = unsafe { GetCurrentThreadId() };
     let mut audio = Audio::new(tid).ok();
+    let mut media = Media::new(tid);
     let _ = ready.send(tid);
     while unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
         let volume = match m.message {
@@ -36,10 +38,18 @@ fn run(ready: mpsc::Sender<u32>) {
                         flyout::show(Show::Lock { caps, on });
                         None
                     }
-                    Action::PlayPause | Action::Next | Action::Prev | Action::Stop => None, // Task 5
+                    Action::PlayPause | Action::Next | Action::Prev | Action::Stop => {
+                        media.command(action);
+                        flyout::show(Show::Media);
+                        None
+                    }
                 }
             }
             WM_VOLUME_CHANGED => audio.as_mut().and_then(|a| a.changed_outside()),
+            WM_MEDIA => {
+                media.handle(m.lParam);
+                None
+            }
             WM_DEVICE_CHANGED => {
                 if let Some(a) = audio.as_mut() {
                     a.reopen();

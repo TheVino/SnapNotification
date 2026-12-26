@@ -5,6 +5,7 @@ mod audio;
 mod flyout;
 mod keys;
 mod labels;
+mod media;
 mod settings;
 mod theme;
 

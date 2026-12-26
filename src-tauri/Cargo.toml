@@ -21,6 +21,7 @@ tauri = { version = "2.13.1", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 windows-core = "0.62"
+windows-numerics = "0.3"
 windows = { version = "0.62", features = [
   "Foundation",
   "Media_Control",

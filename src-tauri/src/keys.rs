@@ -224,6 +224,14 @@ fn run(ready: mpsc::Sender<()>) -> Result<()> {
     Ok(())
 }
 
+/// Same as pressing the key, for the flyout's buttons.
+pub fn send(action: Action) {
+    let packed = WPARAM(action as usize);
+    let _ = unsafe {
+        PostThreadMessageW(ACTION_TID.load(SeqCst), WM_ACTION, packed, LPARAM(qpc() as isize))
+    };
+}
+
 /// Returns once the hook is in place.
 pub fn start(action_tid: u32) {
     ACTION_TID.store(action_tid, SeqCst);

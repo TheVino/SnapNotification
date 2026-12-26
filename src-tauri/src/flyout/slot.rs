@@ -1,10 +1,18 @@
 //! Hands the newest state to the flyout thread. A held key must never leave it a backlog.
 use crate::audio::VolumeState;
+use crate::media::MediaState;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Show {
     Volume(VolumeState),
-    Lock { caps: bool, on: bool },
+    Lock {
+        caps: bool,
+        on: bool,
+    },
+    /// Brings up the current media.
+    Media,
+    /// What is playing now, or None without a session. Never brings up the flyout by itself.
+    MediaInfo(Option<MediaState>),
 }
 
 #[derive(Default)]

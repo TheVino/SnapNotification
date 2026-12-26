@@ -1,8 +1,12 @@
 //! Direct2D drawing. Units are DIPs, before the monitor scale and the size setting.
-use super::Show;
+use super::layout::{self, Area, BUTTONS};
+use crate::audio::VolumeState;
+use crate::keys::Action;
 use crate::labels::label;
-use crate::settings::Lang;
+use crate::media::{Cover, MediaState};
+use crate::settings::{Lang, Layout};
 use crate::theme::Theme;
+use std::sync::Arc;
 use windows::{
     Win32::{
         Foundation::*,
@@ -17,16 +21,33 @@ use windows::{
     },
     core::*,
 };
+use windows_numerics::Matrix3x2;
 
 const PAD: f32 = 16.0;
 const ROW: f32 = 48.0;
 
-/// Size of the flyout for this content.
-pub fn size_for(show: &Show) -> (f32, f32) {
-    match show {
-        Show::Volume(_) => (280.0, ROW),
-        Show::Lock { .. } => (230.0, ROW),
+/// One picture of the flyout.
+pub enum View<'a> {
+    Volume(VolumeState),
+    Lock { caps: bool, on: bool },
+    Media { media: &'a MediaState, volume: Option<VolumeState>, hovered: Option<Action> },
+}
+
+impl View<'_> {
+    pub fn size(&self, layout: Layout) -> (f32, f32) {
+        match self {
+            View::Volume(_) => (280.0, ROW),
+            View::Lock { .. } => (230.0, ROW),
+            View::Media { volume, .. } => {
+                let (w, h) = layout::media(layout).size;
+                (w, if volume.is_some() { h + ROW - 8.0 } else { h })
+            }
+        }
     }
+}
+
+fn area(a: Area) -> D2D_RECT_F {
+    rect(a.x, a.y, a.w, a.h)
 }
 
 fn rect(left: f32, top: f32, width: f32, height: f32) -> D2D_RECT_F {
@@ -41,7 +62,9 @@ fn color([r, g, b, a]: [u8; 4]) -> D2D1_COLOR_F {
 /// Text formats do not depend on the graphics device, so they outlive it.
 pub struct Fonts {
     pub icon: IDWriteTextFormat,
+    pub big_icon: IDWriteTextFormat,
     pub body: IDWriteTextFormat,
+    pub small: IDWriteTextFormat,
     pub number: IDWriteTextFormat,
 }
 
@@ -77,7 +100,9 @@ impl Fonts {
             };
             Ok(Fonts {
                 icon: format(icons, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                big_icon: format(icons, 28.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 body: format(text, 14.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                small: format(text, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 number: format(text, 14.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             })
         }
@@ -91,6 +116,7 @@ pub struct Gpu {
     comp: IDCompositionDevice,
     _target: IDCompositionTarget,
     size: (u32, u32),
+    cover: Option<(Arc<Cover>, ID2D1Bitmap1)>,
 }
 
 impl Gpu {
@@ -136,7 +162,7 @@ impl Gpu {
             visual.SetContent(&swap)?;
             target.SetRoot(&visual)?;
             comp.Commit()?;
-            Ok(Gpu { dc, swap, comp, _target: target, size })
+            Ok(Gpu { dc, swap, comp, _target: target, size, cover: None })
         }
     }
 
@@ -148,7 +174,7 @@ impl Gpu {
         fonts: &Fonts,
         theme: &Theme,
         lang: Lang,
-        show: &Show,
+        view: &View,
     ) -> Result<()> {
         unsafe {
             if size != self.size {
@@ -176,8 +202,18 @@ impl Gpu {
             let target = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
             self.dc.SetTarget(&target);
             self.dc.SetDpi(96.0 * scale, 96.0 * scale);
+            let cover = match view {
+                View::Media { media, .. } => media.cover.as_ref(),
+                _ => None,
+            };
+            if let Some(c) = cover
+                && !self.cover.as_ref().is_some_and(|(old, _)| Arc::ptr_eq(old, c))
+            {
+                self.cover = Some((c.clone(), upload(&self.dc, c)?));
+            }
+            let bitmap = cover.and(self.cover.as_ref()).map(|(_, b)| b);
             self.dc.BeginDraw();
-            let painted = Painter { dc: &self.dc, fonts, theme }.paint(size_for(show), lang, show);
+            let painted = Painter { dc: &self.dc, fonts, theme }.paint(lang, view, bitmap);
             self.dc.EndDraw(None, None)?;
             self.dc.SetTarget(None);
             painted?;
@@ -185,6 +221,20 @@ impl Gpu {
             self.comp.Commit()
         }
     }
+}
+
+fn upload(dc: &ID2D1DeviceContext, c: &Cover) -> Result<ID2D1Bitmap1> {
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    };
+    let size = D2D_SIZE_U { width: c.width, height: c.height };
+    unsafe { dc.CreateBitmap(size, Some(c.pixels.as_ptr() as *const _), c.width * 4, &props) }
 }
 
 struct Painter<'a> {
@@ -211,58 +261,125 @@ impl Painter<'_> {
         Ok(())
     }
 
-    fn pill(&self, area: D2D_RECT_F, c: [u8; 4]) -> Result<()> {
-        let r = (area.bottom - area.top) / 2.0;
-        let shape = D2D1_ROUNDED_RECT { rect: area, radiusX: r, radiusY: r };
+    fn round(&self, area: D2D_RECT_F, radius: f32, c: [u8; 4]) -> Result<()> {
+        let shape = D2D1_ROUNDED_RECT { rect: area, radiusX: radius, radiusY: radius };
         unsafe { self.dc.FillRoundedRectangle(&shape, &self.brush(c)?) };
         Ok(())
     }
 
-    fn paint(&self, (w, h): (f32, f32), lang: Lang, show: &Show) -> Result<()> {
+    fn paint(&self, lang: Lang, view: &View, cover: Option<&ID2D1Bitmap1>) -> Result<()> {
         let t = self.theme;
+        let (w, h) = view.size(t.layout);
         unsafe { self.dc.Clear(None) };
-        let r = t.radius as f32;
         // With acrylic, Windows cuts the corners of the whole window; otherwise they are cut here.
-        if t.backdrop {
-            unsafe { self.dc.FillRectangle(&rect(0.0, 0.0, w, h), &self.brush(t.background)?) };
-        } else {
-            let shape = D2D1_ROUNDED_RECT { rect: rect(0.0, 0.0, w, h), radiusX: r, radiusY: r };
-            unsafe { self.dc.FillRoundedRectangle(&shape, &self.brush(t.background)?) };
+        self.round(
+            rect(0.0, 0.0, w, h),
+            if t.backdrop { 0.0 } else { t.radius as f32 },
+            t.background,
+        )?;
+        match view {
+            View::Volume(v) => self.volume(v, 0.0, w),
+            View::Lock { caps, on } => self.lock(lang, *caps, *on, w),
+            View::Media { media, volume, hovered } => {
+                self.media(lang, media, cover, *hovered)?;
+                volume.map_or(Ok(()), |v| self.volume(&v, h - ROW, w))
+            }
         }
-        match show {
-            Show::Volume(v) => {
-                let icon = match v.percent {
-                    _ if v.muted => "\u{E74F}",
-                    0 => "\u{E992}",
-                    1..=32 => "\u{E993}",
-                    33..=65 => "\u{E994}",
-                    _ => "\u{E995}",
-                };
-                self.text(icon, &self.fonts.icon, rect(PAD - 4.0, 0.0, 24.0, ROW), t.text)?;
-                let (left, right, mid) = (PAD + 32.0, w - PAD - 40.0, ROW / 2.0);
-                let filled = left + (right - left) * v.percent as f32 / 100.0;
-                self.pill(rect(left, mid - 2.0, right - left, 4.0), t.track)?;
-                if v.percent > 0 {
-                    let c = if v.muted { t.text_dim } else { t.accent };
-                    self.pill(rect(left, mid - 2.0, (filled - left).max(4.0), 4.0), c)?;
-                }
-                let number = rect(w - PAD - 32.0, 0.0, 32.0, ROW);
-                self.text(&v.percent.to_string(), &self.fonts.number, number, t.text)?;
+    }
+
+    fn volume(&self, v: &VolumeState, top: f32, w: f32) -> Result<()> {
+        let t = self.theme;
+        let icon = match v.percent {
+            _ if v.muted => "\u{E74F}",
+            0 => "\u{E992}",
+            1..=32 => "\u{E993}",
+            33..=65 => "\u{E994}",
+            _ => "\u{E995}",
+        };
+        self.text(icon, &self.fonts.icon, rect(PAD - 4.0, top, 24.0, ROW), t.text)?;
+        let (left, full, y) = (PAD + 32.0, w - 2.0 * PAD - 72.0, top + ROW / 2.0 - 2.0);
+        self.round(rect(left, y, full, 4.0), 2.0, t.track)?;
+        if v.percent > 0 {
+            let c = if v.muted { t.text_dim } else { t.accent };
+            let filled = full * v.percent.min(100) as f32 / 100.0;
+            self.round(rect(left, y, filled.max(4.0), 4.0), 2.0, c)?;
+        }
+        let number = rect(w - PAD - 32.0, top, 32.0, ROW);
+        self.text(&v.percent.to_string(), &self.fonts.number, number, t.text)
+    }
+
+    fn lock(&self, lang: Lang, caps: bool, on: bool, w: f32) -> Result<()> {
+        let t = self.theme;
+        let key = match (caps, on) {
+            (true, true) => "caps_on",
+            (true, false) => "caps_off",
+            (false, true) => "num_on",
+            (false, false) => "num_off",
+        };
+        let (icon, c) = if on { ("\u{E72E}", t.accent) } else { ("\u{E785}", t.text_dim) };
+        self.text(icon, &self.fonts.icon, rect(PAD - 4.0, 0.0, 24.0, ROW), c)?;
+        let area = rect(PAD + 32.0, 0.0, w - 2.0 * PAD - 32.0, ROW);
+        self.text(label(lang, key), &self.fonts.body, area, t.text)
+    }
+
+    fn media(
+        &self,
+        lang: Lang,
+        m: &MediaState,
+        cover: Option<&ID2D1Bitmap1>,
+        hovered: Option<Action>,
+    ) -> Result<()> {
+        let t = self.theme;
+        let l = layout::media(t.layout);
+        match cover {
+            Some(bitmap) => self.cover(bitmap, l.cover)?,
+            None => {
+                self.round(area(l.cover), 4.0, faint(t.text))?;
+                self.text("\u{E8D6}", &self.fonts.big_icon, area(l.cover), t.text_dim)?;
             }
-            Show::Lock { caps, on } => {
-                let key = match (caps, on) {
-                    (true, true) => "caps_on",
-                    (true, false) => "caps_off",
-                    (false, true) => "num_on",
-                    (false, false) => "num_off",
-                };
-                let icon = if *on { "\u{E72E}" } else { "\u{E785}" };
-                let c = if *on { t.accent } else { t.text_dim };
-                self.text(icon, &self.fonts.icon, rect(PAD - 4.0, 0.0, 24.0, ROW), c)?;
-                let area = rect(PAD + 32.0, 0.0, w - 2.0 * PAD - 32.0, ROW);
-                self.text(label(lang, key), &self.fonts.body, area, t.text)?;
+        }
+        let title = if m.title.trim().is_empty() { label(lang, "media") } else { &m.title };
+        self.text(title, &self.fonts.body, area(l.title), t.text)?;
+        self.text(&m.artist, &self.fonts.small, area(l.artist), t.text_dim)?;
+        for (place, action) in l.buttons.into_iter().zip(BUTTONS) {
+            let (icon, enabled) = match action {
+                Action::Prev => ("\u{E892}", m.can_prev),
+                Action::Next => ("\u{E893}", m.can_next),
+                _ if m.playing => ("\u{E769}", true),
+                _ => ("\u{E768}", true),
+            };
+            if enabled && hovered == Some(action) {
+                self.round(area(place), 4.0, faint(t.text))?;
             }
+            let c = if enabled { t.text } else { t.track };
+            self.text(icon, &self.fonts.icon, area(place), c)?;
         }
         Ok(())
     }
+
+    /// Fills the square, cutting what sticks out, with rounded corners.
+    fn cover(&self, bitmap: &ID2D1Bitmap1, a: Area) -> Result<()> {
+        unsafe {
+            let size = bitmap.GetSize();
+            let zoom = (a.w / size.width).max(a.h / size.height);
+            let brush = self.dc.CreateBitmapBrush(bitmap, None, None)?;
+            brush.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            brush.SetTransform(&Matrix3x2 {
+                M11: zoom,
+                M12: 0.0,
+                M21: 0.0,
+                M22: zoom,
+                M31: a.x + (a.w - size.width * zoom) / 2.0,
+                M32: a.y + (a.h - size.height * zoom) / 2.0,
+            });
+            let shape = D2D1_ROUNDED_RECT { rect: area(a), radiusX: 4.0, radiusY: 4.0 };
+            self.dc.FillRoundedRectangle(&shape, &brush);
+        }
+        Ok(())
+    }
+}
+
+/// The text color, barely visible: placeholders and hovered buttons.
+fn faint([r, g, b, _]: [u8; 4]) -> [u8; 4] {
+    [r, g, b, 24]
 }
