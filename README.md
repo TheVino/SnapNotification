@@ -2,6 +2,12 @@
 
 A fast, customizable volume, media and lock-key flyout for Windows 11. It takes the place of the Windows volume popup and keeps answering when the processor is busy. Built with Tauri v2, Rust and vanilla TypeScript.
 
+<img src="docs/images/flyout.png" width="397" alt="Compact flyout in the Sand theme: cover, title, artist, media buttons, progress bar and volume bar">
+
+<img src="docs/images/flyout-caps-lock.png" width="246" alt="Caps Lock flyout in the Forest theme">
+
+<img src="docs/images/flyout-large.png" width="316" alt="Large-cover flyout in the Grape theme"> <img src="docs/images/settings.png" width="340" alt="Settings window with the themes and appearance options">
+
 ## What it does
 
 - Volume keys change the volume at once and show the flyout. The Windows popup does not appear for them.
