@@ -1,5 +1,5 @@
 //! Position math, in physical pixels.
-use crate::settings::{Anchor, Place};
+use crate::settings::{Anchor, Place, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -37,6 +37,10 @@ pub fn place(work: Rect, size: (i32, i32), p: &Place) -> (i32, i32) {
         x.saturating_add(p.dx).min(work.r - size.0).max(work.l),
         y.saturating_add(p.dy).min(work.b - size.1).max(work.t),
     )
+}
+
+pub fn monitor_place(s: &Settings, monitor: &str) -> Place {
+    s.positions.get(monitor).copied().unwrap_or(DEFAULT)
 }
 
 /// The place that brings the flyout back to `pos`, from the nearest anchor.
@@ -90,5 +94,13 @@ mod tests {
             assert_eq!(p.anchor, anchor);
             assert_eq!(place(WORK, SIZE, &p), pos);
         }
+    }
+
+    #[test]
+    fn each_monitor_has_its_own_place() {
+        let spot = Place { anchor: TopLeft, dx: 3, dy: 4 };
+        let s = Settings { positions: [("left".to_string(), spot)].into(), ..Settings::default() };
+        assert_eq!(monitor_place(&s, "left"), spot);
+        assert_eq!(monitor_place(&s, "right"), DEFAULT);
     }
 }

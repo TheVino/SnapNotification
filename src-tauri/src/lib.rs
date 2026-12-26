@@ -1,5 +1,3 @@
-#![allow(dead_code)] // removed once every task is wired up
-
 mod action;
 mod audio;
 mod flyout;
@@ -137,9 +135,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let file = app.path().app_config_dir()?.join("settings.json");
     let settings = settings::load(&file);
     let lang = settings.lang;
-    flyout::start(settings.clone());
-    keys::start(action::start());
-
     let open = MenuItem::with_id(app, "settings", label(lang, "settings"), true, None::<&str>)?;
     let pause =
         CheckMenuItem::with_id(app, "pause", label(lang, "pause"), true, false, None::<&str>)?;
@@ -148,6 +143,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(debug_assertions)]
     menu.append(&MenuItem::with_id(app, "drop", "Debug: drop hook", true, None::<&str>)?)?;
     app.manage(App { file, settings: Mutex::new(settings), open, pause, quit });
+
+    let handle = app.handle().clone();
+    let moved = move |monitor, place| {
+        let state = handle.state::<App>();
+        let saved = {
+            let mut current = state.settings();
+            current.positions.insert(monitor, place);
+            current.clone()
+        };
+        let _ = settings::save(&state.file, &saved); // still in place until the app closes
+    };
+    flyout::start(app.state::<App>().settings().clone(), Box::new(moved));
+    keys::start(action::start());
 
     TrayIconBuilder::new()
         .icon(app.default_window_icon().expect("bundled icon").clone())

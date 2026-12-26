@@ -10,7 +10,7 @@ use crate::audio::VolumeState;
 use crate::keys::{self, Action};
 use crate::labels::label;
 use crate::media::{MediaState, Timeline};
-use crate::settings::Settings;
+use crate::settings::{Place, Settings};
 use crate::theme::{self, Theme};
 use draw::{Fonts, Gpu, View};
 use place::Rect;
@@ -59,6 +59,9 @@ pub fn show(show: Show) {
     }
 }
 
+/// Called when the user dropped the flyout: monitor and place.
+pub type Moved = Box<dyn Fn(String, Place) + Send>;
+
 struct Flyout {
     hwnd: HWND,
     settings: Settings,
@@ -81,6 +84,9 @@ struct Flyout {
     button: Option<Action>,
     /// The one the mouse went down on.
     pressed: Option<Action>,
+    /// Pointer and window positions when dragging began.
+    drag: Option<(POINT, RECT)>,
+    moved: Moved,
     scale: f32,
     /// Chosen when the flyout appears, so it does not jump when the focus moves.
     monitor: Monitor,
@@ -97,8 +103,11 @@ struct Monitor {
 
 /// The one that holds the foreground window: where the game is.
 fn monitor() -> Monitor {
+    monitor_info(unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) })
+}
+
+fn monitor_info(handle: HMONITOR) -> Monitor {
     unsafe {
-        let handle = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         let _ = GetMonitorInfoW(handle, &mut info as *mut _ as *mut MONITORINFO);
@@ -211,7 +220,7 @@ impl Flyout {
         let scale = m.scale * self.theme.size as f32 / 100.0;
         let (w, h) = view.size(self.theme.layout);
         let size = ((w * scale).round() as i32, (h * scale).round() as i32);
-        let spot = self.settings.positions.get(&m.id).copied().unwrap_or(place::DEFAULT);
+        let spot = place::monitor_place(&self.settings, &m.id);
         let (x, y) = place::place(m.work, size, &spot);
         let pixels = (size.0 as u32, size.1 as u32);
         for _ in 0..2 {
@@ -235,7 +244,8 @@ impl Flyout {
                 let _ = KillTimer(Some(self.hwnd), PROGRESS_TIMER);
             }
         }
-        let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        let held = if self.drag.is_some() { SWP_NOMOVE } else { SET_WINDOW_POS_FLAGS(0) };
+        let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | held;
         let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, size.0, size.1, flags) };
     }
 
@@ -317,7 +327,46 @@ impl Flyout {
         }
     }
 
+    fn press(&mut self, l: LPARAM) {
+        self.pressed = self.button_at(l);
+        if self.pressed.is_none() && self.settings.unlocked {
+            let (mut at, mut from) = (POINT::default(), RECT::default());
+            unsafe {
+                let _ = GetCursorPos(&mut at);
+                let _ = GetWindowRect(self.hwnd, &mut from);
+                SetCapture(self.hwnd);
+            }
+            self.drag = Some((at, from));
+        }
+    }
+
+    /// Remembers the place on the monitor where the flyout was dropped.
+    fn drop_here(&mut self) {
+        let mut r = RECT::default();
+        let handle = unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut r);
+            MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST)
+        };
+        self.monitor = monitor_info(handle);
+        let place = place::to_place(
+            self.monitor.work,
+            (r.right - r.left, r.bottom - r.top),
+            (r.left, r.top),
+        );
+        self.settings.positions.insert(self.monitor.id.clone(), place);
+        (self.moved)(self.monitor.id.clone(), place);
+        self.render(); // the monitor may have another scale
+    }
+
     fn hover(&mut self, l: LPARAM) {
+        if let Some((at, from)) = self.drag {
+            let mut now = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut now) };
+            let (x, y) = (from.left + now.x - at.x, from.top + now.y - at.y);
+            let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE;
+            let _ = unsafe { SetWindowPos(self.hwnd, None, x, y, 0, 0, flags) };
+            return;
+        }
         // A flyout that appears under a resting pointer gets a move message too. That is not a hover:
         // it would never hide.
         let mut now = POINT::default();
@@ -354,6 +403,11 @@ impl Flyout {
 
     /// A click counts when the button goes down and up on the same place.
     fn release(&mut self, l: LPARAM) {
+        if self.drag.take().is_some() {
+            let _ = unsafe { ReleaseCapture() };
+            self.drop_here();
+            return;
+        }
         let pressed = self.pressed.take();
         if pressed.is_some() && pressed == self.button_at(l) {
             pressed.into_iter().for_each(keys::send);
@@ -416,13 +470,14 @@ extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         WM_TIMER => with(Flyout::timer),
         WM_MOUSEMOVE => with(|f| f.hover(l)),
         WM_MOUSELEAVE => with(Flyout::leave),
-        WM_LBUTTONDOWN => with(|f| f.pressed = f.button_at(l)),
+        WM_LBUTTONDOWN => with(|f| f.press(l)),
         WM_LBUTTONUP => with(|f| f.release(l)),
         WM_APPLY => {
             // SAFETY: `apply` made this box and posted it exactly once.
             let settings = unsafe { Box::from_raw(l.0 as *mut Settings) };
             with(|f| f.apply(*settings));
         }
+        WM_CAPTURECHANGED => with(|f| f.drag = None), // something else took the mouse
         WM_PREVIEW => with(|f| f.set_preview(w.0 == 1)),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => with(Flyout::restyle),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -434,7 +489,7 @@ extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
     LRESULT(0)
 }
 
-fn run(settings: Settings, ready: mpsc::Sender<()>) -> Result<()> {
+fn run(settings: Settings, moved: Moved, ready: mpsc::Sender<()>) -> Result<()> {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -472,6 +527,8 @@ fn run(settings: Settings, ready: mpsc::Sender<()>) -> Result<()> {
             preview: None,
             button: None,
             pressed: None,
+            drag: None,
+            moved,
             scale: 1.0,
             monitor: monitor(),
             pointer: POINT::default(),
@@ -504,9 +561,9 @@ fn run(settings: Settings, ready: mpsc::Sender<()>) -> Result<()> {
 }
 
 /// Returns once the window exists and has drawn one hidden frame.
-pub fn start(settings: Settings) {
+pub fn start(settings: Settings, moved: Moved) {
     let (ready, wait) = mpsc::channel();
-    std::thread::spawn(move || run(settings, ready));
+    std::thread::spawn(move || run(settings, moved, ready));
     let _ = wait.recv();
 }
 
@@ -534,7 +591,7 @@ mod tests {
     #[ignore]
     fn look() {
         let json = std::env::var("SNAP").unwrap_or_default();
-        start(crate::settings::parse(&json, crate::settings::Lang::Pt));
+        start(crate::settings::parse(&json, crate::settings::Lang::Pt), Box::new(|_, _| {}));
         show(Show::Volume(VolumeState { percent: 46, muted: false }));
         std::thread::sleep(std::time::Duration::from_millis(1500));
         show(Show::Lock { caps: true, on: true });
