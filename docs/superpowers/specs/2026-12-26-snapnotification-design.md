@@ -136,6 +136,17 @@ Before the plan's real tasks: a minimal Tauri app with no window, the hook, volu
 
 If the targets fail even at high priority, fall back to no keyboard hook at all: Windows handles the keys natively (fast before ModernFlyouts), SnapNotification shows its flyout from the volume callback and hides the native one. That fallback is fragile across Windows builds, so it is only taken if the hook fails. The spike is deleted afterwards; only its findings carry over.
 
+### Spike findings (2026-12-26)
+
+1. Latency holds at `ABOVE_NORMAL_PRIORITY_CLASS`; `HIGH_PRIORITY_CLASS` brought no gain. 136 real key presses, including every core busy and the owner's real load: key to volume 1.4 ms at the 95th percentile (2.6 ms worst), key to composed frame 10.9 ms (31.4 ms worst). The official 200-press run is still due on the finished app.
+2. The owner felt no delay under the stress program or the real load.
+3. Hook loss is detectable without polling. Raw keyboard input (`RIDEV_INPUTSINK`) never reports a key the hook swallowed, and reports every other key after the hook has seen it. A raw key newer than the hook's last event means the hook is gone. Reinstalling works: with injected F24, one key was lost and the next was caught, in every run. With the physical volume keys, about three presses over 0.7 s were lost in one run and whole bursts (up to 10 s) in an earlier one; the cause is unknown. The hook was never lost on its own.
+4. Swallowing the volume keys stopped Windows' own flyout. It appeared only after the hook was dropped on purpose.
+5. WebView2 loads only when settings open. Its processes were gone within 8 s of closing in 4 of 5 runs; in the first run they stayed, cause unknown. Private working set with settings closed: about 10 MB, or 3.5 MB when Direct2D draws in software. Idle CPU: 0 ms over 10 s.
+6. The first drawing after start is the slowest (12 to 69 ms), so the app draws one hidden frame at startup.
+
+The no-hook fallback is not needed.
+
 ## What is reused from Weather Forecast
 
 Source: `F:\Desktop\Script\WeatherForecast`.
