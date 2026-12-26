@@ -7,6 +7,10 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("num_on", "Num Lock ativado", "Num Lock on"),
     ("num_off", "Num Lock desativado", "Num Lock off"),
     ("media", "Mídia", "Media"),
+    ("sample_title", "Nome da música", "Track title"),
+    ("sample_artist", "Artista", "Artist"),
+    ("settings", "Configurações", "Settings"),
+    ("pause", "Pausar", "Pause"),
     ("quit", "Sair", "Quit"),
 ];
 

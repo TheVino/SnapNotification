@@ -92,6 +92,7 @@ const WM_DROP: u32 = WM_APP + 3;
 
 pub static HAS_AUDIO: AtomicBool = AtomicBool::new(false);
 pub static HAS_SESSION: AtomicBool = AtomicBool::new(false);
+static PAUSED: AtomicBool = AtomicBool::new(false);
 static KEY_TID: AtomicU32 = AtomicU32::new(0);
 static ACTION_TID: AtomicU32 = AtomicU32::new(0);
 static LAST_HOOK_TIME: AtomicU32 = AtomicU32::new(0);
@@ -246,7 +247,12 @@ fn tell(message: u32, value: usize) {
 
 /// While paused every key belongs to Windows.
 pub fn set_paused(paused: bool) {
+    PAUSED.store(paused, SeqCst);
     tell(WM_PAUSE, paused as usize);
+}
+
+pub fn paused() -> bool {
+    PAUSED.load(SeqCst)
 }
 
 /// Pretends Windows removed the hook, to test the recovery.

@@ -8,7 +8,8 @@ pub use slot::Show;
 
 use crate::audio::VolumeState;
 use crate::keys::{self, Action};
-use crate::media::MediaState;
+use crate::labels::label;
+use crate::media::{MediaState, Timeline};
 use crate::settings::Settings;
 use crate::theme::{self, Theme};
 use draw::{Fonts, Gpu, View};
@@ -17,7 +18,7 @@ use slot::Slot;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::*,
@@ -30,6 +31,7 @@ use windows::{
 
 const WM_WAKE: u32 = WM_APP + 20;
 const WM_APPLY: u32 = WM_APP + 21; // lparam: Box<Settings>
+const WM_PREVIEW: u32 = WM_APP + 22; // wparam: 1 on, 0 off
 const HIDE_TIMER: usize = 1;
 /// Moves the progress bar, once per second, only while it is on screen.
 const PROGRESS_TIMER: usize = 2;
@@ -71,6 +73,10 @@ struct Flyout {
     ticked: Instant,
     hovered: bool,
     media: Option<MediaState>,
+    /// Last volume seen, for the preview.
+    volume: VolumeState,
+    /// While the settings window is open the flyout stays on screen, with sample media if needed.
+    preview: Option<MediaState>,
     /// The button under the pointer.
     button: Option<Action>,
     /// The one the mouse went down on.
@@ -121,11 +127,14 @@ fn theme_for(settings: &Settings) -> Theme {
 
 impl Flyout {
     fn wanted(&self, show: &Show) -> bool {
+        if keys::paused() {
+            return false; // Windows shows its own
+        }
         match show {
             Show::Volume(_) => self.settings.show_volume,
             Show::Lock { .. } => self.settings.show_locks,
             Show::Media => self.settings.show_media && self.media.is_some(),
-            Show::MediaInfo(_) => false,
+            Show::MediaInfo(_) | Show::VolumeInfo(_) => false,
         }
     }
 
@@ -133,12 +142,19 @@ impl Flyout {
         let mut shows = slot().take();
         let mut news = false;
         shows.retain_mut(|s| {
+            if let Show::Volume(v) | Show::VolumeInfo(v) = s {
+                self.volume = *v;
+            }
             let Show::MediaInfo(info) = s else { return true };
             self.media = info.take();
             news = true;
             false
         });
-        if news && self.current == Some(Show::Media) && self.media.is_none() {
+        if news
+            && self.current == Some(Show::Media)
+            && self.media.is_none()
+            && self.preview.is_none()
+        {
             self.fade_to(0.0); // the player closed; keep the last picture while fading
             return;
         }
@@ -162,13 +178,14 @@ impl Flyout {
     }
 
     fn view(&self) -> Option<View<'_>> {
-        let media = self.media.as_ref().filter(|_| self.settings.show_media);
+        let media =
+            self.media.as_ref().or(self.preview.as_ref()).filter(|_| self.settings.show_media);
         let with_media = |media, volume| View::Media { media, volume, hovered: self.button };
         Some(match self.current.as_ref()? {
             Show::Volume(v) => media.map_or(View::Volume(*v), |m| with_media(m, Some(*v))),
             Show::Lock { caps, on } => View::Lock { caps: *caps, on: *on },
             Show::Media => with_media(media?, None::<VolumeState>),
-            Show::MediaInfo(_) => return None,
+            Show::MediaInfo(_) | Show::VolumeInfo(_) => return None,
         })
     }
 
@@ -269,8 +286,34 @@ impl Flyout {
 
     fn timer(&mut self) {
         let _ = unsafe { KillTimer(Some(self.hwnd), HIDE_TIMER) };
-        if !self.hovered {
+        if self.preview.is_some() {
+            self.current = Some(Show::Volume(self.volume));
+            self.render();
+        } else if !self.hovered {
             self.fade_to(0.0);
+        }
+    }
+
+    fn set_preview(&mut self, on: bool) {
+        if on {
+            let duration = Duration::from_secs(225);
+            let timeline = Timeline { position: duration / 3, duration, read_at: Instant::now() };
+            self.preview = Some(MediaState {
+                timeline: Some(timeline),
+                title: label(self.settings.lang, "sample_title").into(),
+                artist: label(self.settings.lang, "sample_artist").into(),
+                can_prev: true,
+                can_next: true,
+                ..Default::default()
+            });
+            self.current = Some(Show::Volume(self.volume));
+            self.monitor = monitor();
+            self.render();
+            self.fade_to(1.0);
+        } else {
+            self.preview = None;
+            self.render();
+            self.restart_timer();
         }
     }
 
@@ -380,6 +423,7 @@ extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             let settings = unsafe { Box::from_raw(l.0 as *mut Settings) };
             with(|f| f.apply(*settings));
         }
+        WM_PREVIEW => with(|f| f.set_preview(w.0 == 1)),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => with(Flyout::restyle),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // Windows draws acrylic only behind active windows, and this one never is.
@@ -424,6 +468,8 @@ fn run(settings: Settings, ready: mpsc::Sender<()>) -> Result<()> {
             ticked: Instant::now(),
             hovered: false,
             media: None,
+            volume: VolumeState { percent: 50, muted: false },
+            preview: None,
             button: None,
             pressed: None,
             scale: 1.0,
@@ -462,6 +508,11 @@ pub fn start(settings: Settings) {
     let (ready, wait) = mpsc::channel();
     std::thread::spawn(move || run(settings, ready));
     let _ = wait.recv();
+}
+
+/// Keeps the flyout on screen while the settings window is open.
+pub fn set_preview(on: bool) {
+    let _ = unsafe { PostMessageW(Some(hwnd()), WM_PREVIEW, WPARAM(on as usize), LPARAM(0)) };
 }
 
 /// Redraws with these settings.

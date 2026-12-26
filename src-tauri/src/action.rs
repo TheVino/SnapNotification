@@ -22,6 +22,9 @@ fn run(ready: mpsc::Sender<u32>) {
     let tid = unsafe { GetCurrentThreadId() };
     let mut audio = Audio::new(tid).ok();
     let mut media = Media::new(tid);
+    if let Some(v) = audio.as_ref().and_then(Audio::state) {
+        flyout::show(Show::VolumeInfo(v));
+    }
     let _ = ready.send(tid);
     while unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
         let volume = match m.message {
@@ -53,6 +56,9 @@ fn run(ready: mpsc::Sender<u32>) {
             WM_DEVICE_CHANGED => {
                 if let Some(a) = audio.as_mut() {
                     a.reopen();
+                    if let Some(v) = a.state() {
+                        flyout::show(Show::VolumeInfo(v));
+                    }
                 }
                 None
             }

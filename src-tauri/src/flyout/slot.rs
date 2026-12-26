@@ -9,6 +9,8 @@ pub enum Show {
         caps: bool,
         on: bool,
     },
+    /// The volume right now. Never brings up the flyout.
+    VolumeInfo(VolumeState),
     /// Brings up the current media.
     Media,
     /// What is playing now, or None without a session. Never brings up the flyout by itself.

@@ -84,6 +84,10 @@ impl Audio {
         Ok(audio)
     }
 
+    pub fn state(&self) -> Option<VolumeState> {
+        self.last
+    }
+
     /// Follows the current default device. Without one, volume keys go back to Windows.
     pub fn reopen(&mut self) {
         if let Some((volume, callback)) = self.endpoint.take() {

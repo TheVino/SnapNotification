@@ -19,7 +19,8 @@ pub struct Theme {
     pub layout: Layout,
 }
 
-struct ThemeColors {
+#[derive(serde::Serialize)]
+pub struct ThemeColors {
     id: &'static str,
     dark: bool,
     background: [u8; 3],
@@ -48,7 +49,7 @@ const DARK: ThemeColors = ThemeColors {
     track: [120, 120, 120],
     accent: None,
 };
-const THEMES: &[ThemeColors] = &[
+pub const THEMES: &[ThemeColors] = &[
     LIGHT,
     DARK,
     ThemeColors {

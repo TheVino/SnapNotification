@@ -81,6 +81,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// What the settings page sent. Positions are ours: they change by dragging, not on the page.
+    pub fn replaced_by(&self, sent: Settings) -> Settings {
+        Settings { positions: self.positions.clone(), ..sent.sanitized() }
+    }
+
     pub fn sanitized(mut self) -> Self {
         self.size = self.size.clamp(75, 200);
         self.opacity = self.opacity.clamp(30, 100);
@@ -159,6 +164,17 @@ mod tests {
     fn system_language_only_fills_a_missing_one() {
         assert_eq!(parse(r#"{"lang":"en"}"#, Lang::Pt).lang, Lang::En);
         assert_eq!(parse("{}", Lang::Pt).lang, Lang::Pt);
+    }
+
+    #[test]
+    fn values_from_the_page_are_clamped_and_never_move_the_flyout() {
+        let spot = Place { anchor: Anchor::TopLeft, dx: 1, dy: 2 };
+        let current =
+            Settings { positions: [("a".to_string(), spot)].into(), ..Settings::default() };
+        let sent = Settings { size: 9999, opacity: 1, time_ms: 0, ..Settings::default() };
+        let got = current.replaced_by(sent);
+        assert_eq!((got.size, got.opacity, got.time_ms), (200, 30, 500));
+        assert_eq!(got.positions, current.positions);
     }
 
     #[test]
