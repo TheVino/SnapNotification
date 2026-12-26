@@ -1,3 +1,5 @@
+#[allow(dead_code)]
+mod keys;
 #[allow(dead_code)] // wired up task by task
 mod settings;
 
