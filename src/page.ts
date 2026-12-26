@@ -1,0 +1,191 @@
+import { type Key, type Lang, t } from './i18n'
+
+type Rgb = [number, number, number]
+
+/** Same shape as `Settings` in settings.rs. */
+export interface Settings {
+  lang: Lang
+  theme: string
+  accent: Rgb | null
+  layout: 'compact' | 'large'
+  size: number
+  opacity: number
+  radius: number
+  time_ms: number
+  show_volume: boolean
+  show_media: boolean
+  show_locks: boolean
+  unlocked: boolean
+  positions: Record<string, unknown>
+}
+
+export interface Theme {
+  id: string
+  background: Rgb
+  text: Rgb
+  track: Rgb
+  accent: Rgb | null
+}
+
+export interface State {
+  settings: Settings
+  autostart: boolean
+  paused: boolean
+  themes: Theme[]
+}
+
+export interface Actions {
+  /** `save` is false while a slider is still moving. */
+  set(settings: Settings, save: boolean): void
+  autostart(on: boolean): void
+  paused(on: boolean): void
+  resetPosition(): void
+}
+
+type Flag = 'show_volume' | 'show_media' | 'show_locks' | 'unlocked'
+type Amount = 'size' | 'opacity' | 'radius' | 'time_ms'
+
+const css = ([r, g, b]: Rgb): string => `rgb(${r} ${g} ${b})`
+const toHex = (c: Rgb): string => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('')
+const fromHex = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb
+const DEFAULT_ACCENT: Rgb = [0, 120, 212]
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...children: (Node | string)[]
+): HTMLElementTagNameMap[K] {
+  const e = Object.assign(document.createElement(tag), props)
+  e.append(...children)
+  return e
+}
+
+/** Text that follows the language. */
+function text(key: Key, tag: 'span' | 'legend' | 'h2' = 'span'): HTMLElement {
+  const e = el(tag)
+  e.dataset.t = key
+  return e
+}
+
+/** Draws the page once. The returned function brings in a state changed elsewhere (tray, dragging). */
+export function build(root: HTMLElement, state: State, actions: Actions): (state: State) => void {
+  let settings = state.settings
+  const syncs: ((s: State) => void)[] = []
+
+  function change(part: Partial<Settings>, save = true): void {
+    settings = { ...settings, ...part }
+    actions.set(settings, save)
+  }
+
+  function radios(name: 'theme' | 'layout' | 'lang', value: string, ...content: (Node | string)[]): HTMLElement {
+    const input = el('input', { type: 'radio', name, value })
+    input.addEventListener('change', () => {
+      change({ [name]: value })
+      if (name === 'lang') translate()
+    })
+    syncs.push((s) => (input.checked = s.settings[name] === value))
+    return el('label', {}, input, ...content)
+  }
+
+  function toggle(name: string, key: Key, read: (s: State) => boolean, write: (on: boolean) => void): HTMLElement {
+    const input = el('input', { type: 'checkbox', name })
+    input.addEventListener('change', () => write(input.checked))
+    syncs.push((s) => (input.checked = read(s)))
+    return el('label', { className: 'row' }, text(key), input)
+  }
+  const flag = (name: Flag, key: Key): HTMLElement =>
+    toggle(name, key, (s) => s.settings[name], (on) => change({ [name]: on }))
+
+  /** `unit`: how many stored units make one shown unit. */
+  function slider(name: Amount, key: Key, min: number, max: number, step: number, suffix: string, unit = 1): HTMLElement {
+    const input = el('input', { type: 'range', name })
+    Object.assign(input, { min: String(min), max: String(max), step: String(step) })
+    const shown = el('output')
+    const show = (): void => {
+      shown.textContent = Number(input.value).toLocaleString(settings.lang) + suffix
+      input.setAttribute('aria-valuetext', shown.textContent)
+    }
+    const send = (save: boolean): void => {
+      change({ [name]: Number(input.value) * unit }, save)
+      show()
+    }
+    input.addEventListener('input', () => send(false))
+    input.addEventListener('change', () => send(true))
+    syncs.push((s) => {
+      input.value = String(s.settings[name] / unit)
+      show()
+    })
+    return el('label', { className: 'row' }, text(key), input, shown)
+  }
+
+  /** A theme is chosen by looking at a small flyout in its colors. */
+  function card(id: string, sides: Theme[]): HTMLElement {
+    const swatch = el('span', { className: 'swatch' })
+    swatch.setAttribute('aria-hidden', 'true')
+    for (const c of sides) {
+      const half = el('span', {}, el('i'))
+      half.style.background = css(c.background)
+      half.style.setProperty('--track', css(c.track))
+      half.style.setProperty('--accent', c.accent ? css(c.accent) : 'var(--windows-accent)')
+      swatch.append(half)
+    }
+    const label = radios('theme', id, swatch, text(`theme_${id}` as Key))
+    label.className = 'card'
+    return label
+  }
+
+  function accent(): HTMLElement[] {
+    const color = el('input', { type: 'color', name: 'accent_color' })
+    const pick = (save: boolean): void => {
+      change({ accent: fromHex(color.value) }, save)
+      auto.checked = false
+    }
+    color.addEventListener('input', () => pick(false))
+    color.addEventListener('change', () => pick(true))
+    const row = toggle('accent', 'accentAuto', (s) => s.settings.accent === null, (on) =>
+      change({ accent: on ? null : fromHex(color.value) }))
+    const auto = row.querySelector('input')!
+    syncs.push((s) => (color.value = toHex(s.settings.accent ?? DEFAULT_ACCENT)))
+    return [row, el('label', { className: 'row' }, text('accentColor'), color)]
+  }
+
+  function group(name: Key, className: string, ...children: Node[]): HTMLElement {
+    return el('fieldset', { className }, text(name, 'legend'), ...children)
+  }
+
+  const reset = el('button', { type: 'button', name: 'reset' }, text('reset'))
+  reset.addEventListener('click', () => actions.resetPosition())
+
+  const byId = (id: string): Theme => state.themes.find((c) => c.id === id)!
+  root.replaceChildren(
+    group('theme', 'cards', card('system', [byId('light'), byId('dark')]), ...state.themes.map((c) => card(c.id, [c]))),
+    el('section', {}, text('look', 'h2'),
+      ...accent(),
+      group('layout', 'row choice', radios('layout', 'compact', text('layoutCompact')), radios('layout', 'large', text('layoutLarge'))),
+      slider('size', 'size', 75, 200, 5, '%'),
+      slider('opacity', 'opacity', 30, 100, 5, '%'),
+      slider('radius', 'radius', 0, 24, 1, ' px')),
+    el('section', {}, text('behavior', 'h2'),
+      slider('time_ms', 'time', 0.5, 10, 0.5, ' s', 1000),
+      flag('show_volume', 'showVolume'),
+      flag('show_media', 'showMedia'),
+      flag('show_locks', 'showLocks'),
+      flag('unlocked', 'unlocked'),
+      reset),
+    el('section', {}, text('app', 'h2'),
+      group('language', 'row choice', radios('lang', 'pt', 'Português'), radios('lang', 'en', 'English')),
+      toggle('autostart', 'autostart', (s) => s.autostart, actions.autostart),
+      toggle('paused', 'paused', (s) => s.paused, actions.paused)),
+  )
+
+  function translate(): void {
+    document.documentElement.lang = settings.lang === 'pt' ? 'pt-BR' : 'en'
+    for (const e of root.querySelectorAll<HTMLElement>('[data-t]')) e.textContent = t(settings.lang, e.dataset.t as Key)
+  }
+
+  function update(next: State): void {
+    settings = next.settings
+    for (const sync of syncs) sync(next)
+    translate()
+  }
+  update(state)
+  return update
+}

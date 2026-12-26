@@ -1,0 +1,65 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f3f3f3, #202020);
+  --panel: light-dark(#fbfbfb, #2b2b2b);
+  --line: light-dark(#e2e2e2, #393939);
+  --ink: light-dark(#1a1a1a, #fff);
+  --dim: light-dark(#5c5c5c, #c8c8c8);
+  --windows-accent: light-dark(#0067c0, #4cc2ff);
+  accent-color: var(--windows-accent);
+  font: 14px/20px 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 20px; background: var(--page); color: var(--ink); user-select: none; }
+main { display: grid; gap: 24px; max-width: 640px; margin: auto; }
+h2, .cards > legend { margin: 0 0 8px; padding: 0; font-size: 18px; line-height: 24px; font-weight: 600; }
+fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+input, button { font: inherit; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* The themes, each one a small flyout. */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 14px 12px; }
+.card { display: grid; gap: 6px; font-size: 12px; line-height: 16px; color: var(--dim); }
+.card input { position: absolute; opacity: 0; }
+.swatch { display: flex; height: 44px; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
+.swatch > span { flex: 1; display: grid; align-items: center; padding: 0 14px; }
+.swatch i {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent) 60%, var(--track) 60%);
+}
+.card:has(:checked) { color: var(--ink); font-weight: 600; }
+.card:has(:checked) .swatch { box-shadow: 0 0 0 2px var(--page), 0 0 0 4px var(--windows-accent); }
+.card:has(:focus-visible) .swatch { outline: 2px solid var(--ink); outline-offset: 5px; }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 48px;
+  padding: 8px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+h2 + .row { border-radius: 8px 8px 0 0; }
+.row:last-child { border-bottom: 0; border-radius: 0 0 8px 8px; }
+.row > span:first-child { flex: 1; }
+.row > [type='range'] { width: 45%; }
+.row > [type='checkbox'] { width: 18px; height: 18px; margin: 0; }
+.row > output { width: 48px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+.choice { min-height: 0; padding-block: 14px; }
+.choice > legend { float: left; flex: 1; padding: 0; }
+.choice > label { display: flex; align-items: center; gap: 6px; }
+.choice input { margin: 0; }
+
+button {
+  margin-top: 8px;
+  padding: 6px 14px;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+button:active { color: var(--dim); }
+#alert:empty { display: none; }
+#alert { position: sticky; bottom: 0; margin: 16px auto 0; max-width: 640px; padding: 12px 16px; background: light-dark(#fde7e9, #442726); border-radius: 8px; }

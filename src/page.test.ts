@@ -1,0 +1,103 @@
+import { beforeEach, expect, it, vi } from 'vitest'
+import { TABLES } from './i18n'
+import { type Actions, type State, build } from './page'
+
+const state = (): State => ({
+  settings: {
+    lang: 'pt', theme: 'system', accent: null, layout: 'compact', size: 100, opacity: 70, radius: 8,
+    time_ms: 2500, show_volume: true, show_media: true, show_locks: true, unlocked: false, positions: {},
+  },
+  autostart: false,
+  paused: false,
+  themes: ['light', 'dark', 'forest'].map((id) => ({
+    id, background: [1, 2, 3], text: [4, 5, 6], track: [7, 8, 9], accent: null,
+  })),
+})
+
+let root: HTMLElement
+let actions: { [K in keyof Actions]: ReturnType<typeof vi.fn> }
+let update: (s: State) => void
+const get = <T extends HTMLElement = HTMLInputElement>(name: string): T => root.querySelector<T>(`[name="${name}"]`)!
+
+beforeEach(() => {
+  root = document.createElement('main')
+  document.body.replaceChildren(root)
+  actions = { set: vi.fn(), autostart: vi.fn(), paused: vi.fn(), resetPosition: vi.fn() }
+  update = build(root, state(), actions as unknown as Actions)
+})
+
+function slide(input: HTMLInputElement, value: string, event: string): void {
+  input.value = value
+  input.dispatchEvent(new Event(event, { bubbles: true }))
+}
+
+it('every setting has a labelled control', () => {
+  for (const name of Object.keys(state().settings).filter((k) => k !== 'positions')) {
+    const all = root.querySelectorAll<HTMLInputElement>(`[name="${name}"]`)
+    expect(all.length, name).toBeGreaterThan(0)
+    for (const c of all) expect(c.labels?.[0]?.textContent?.trim(), name).toBeTruthy()
+  }
+})
+
+it('a slider sends everything with only its field changed, and saves on release', () => {
+  slide(get('size'), '130', 'input')
+  expect(actions.set).toHaveBeenLastCalledWith({ ...state().settings, size: 130 }, false)
+  slide(get('size'), '140', 'change')
+  expect(actions.set).toHaveBeenLastCalledWith({ ...state().settings, size: 140 }, true)
+})
+
+it('changes add up', () => {
+  get('show_locks').click()
+  root.querySelector<HTMLInputElement>('[name="layout"][value="large"]')!.click()
+  root.querySelector<HTMLInputElement>('[name="theme"][value="forest"]')!.click()
+  expect(actions.set).toHaveBeenLastCalledWith(
+    { ...state().settings, show_locks: false, layout: 'large', theme: 'forest' }, true)
+})
+
+it('time is shown in seconds and sent in milliseconds', () => {
+  slide(get('time_ms'), '4', 'change')
+  expect(actions.set).toHaveBeenLastCalledWith({ ...state().settings, time_ms: 4000 }, true)
+})
+
+it('picking a color turns off the automatic one, and back', () => {
+  slide(get('accent_color'), '#0a141e', 'input')
+  expect(actions.set).toHaveBeenLastCalledWith({ ...state().settings, accent: [10, 20, 30] }, false)
+  expect(get('accent').checked).toBe(false)
+  get('accent').click()
+  expect(actions.set).toHaveBeenLastCalledWith({ ...state().settings, accent: null }, true)
+})
+
+it('switching language redraws every string', () => {
+  root.querySelector<HTMLInputElement>('[name="lang"][value="en"]')!.click()
+  const text = root.textContent!
+  const onlyPt = Object.entries(TABLES.pt).filter(([k, v]) => TABLES.en[k as keyof typeof TABLES.en] !== v)
+  for (const el of root.querySelectorAll<HTMLElement>('[data-t]'))
+    expect(el.textContent).toBe(TABLES.en[el.dataset.t as keyof typeof TABLES.en])
+  expect(text).toContain(TABLES.en.showLocks)
+  expect(onlyPt.filter(([, v]) => v.length > 8 && text.includes(v))).toEqual([])
+  expect(document.documentElement.lang).toBe('en')
+})
+
+it('a change from outside updates the controls without echoing', () => {
+  const s = state()
+  s.settings = { ...s.settings, size: 150, lang: 'en', theme: 'dark', accent: [255, 0, 0] }
+  s.paused = true
+  update(s)
+  expect(get('size').value).toBe('150')
+  expect(get('paused').checked).toBe(true)
+  expect(get('accent_color').value).toBe('#ff0000')
+  expect(root.querySelector<HTMLInputElement>('[name="theme"]:checked')!.value).toBe('dark')
+  for (const f of Object.values(actions)) expect(f).not.toHaveBeenCalled()
+  get('show_media').click()
+  expect(actions.set).toHaveBeenLastCalledWith({ ...s.settings, show_media: false }, true)
+})
+
+it('app switches and position reset have their own actions', () => {
+  get('autostart').click()
+  get('paused').click()
+  get<HTMLButtonElement>('reset').click()
+  expect(actions.autostart).toHaveBeenCalledWith(true)
+  expect(actions.paused).toHaveBeenCalledWith(true)
+  expect(actions.resetPosition).toHaveBeenCalledOnce()
+  expect(actions.set).not.toHaveBeenCalled()
+})
