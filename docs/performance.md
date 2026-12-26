@@ -4,14 +4,23 @@ The app exists because another flyout made volume keys wait many seconds while t
 
 ## Results
 
-One Windows 11 machine, 99 presses of the real volume keys, on 2026-12-26:
+One Windows 11 machine, real presses of the volume keys, on 2026-12-26.
+
+The finished app, 99 presses in one test session. The log does not record which of them were made while `benchmark/stress.rs` kept every core busy:
 
 | From the key press to | Median | 95th percentile | Worst | Target (95th percentile) |
 |---|---|---|---|---|
 | Volume changed | 0.9 ms | 1.1 ms | 1.2 ms | under 30 ms |
 | First frame handed to Windows | 2.1 ms | 4.1 ms | 5.4 ms | under 100 ms |
 
-The run was made while `benchmark/stress.rs` kept every core busy at normal priority. The second row ends when the app presents the frame. The screen shows it at its next refresh, which these numbers leave out.
+An early prototype with the same thread design, 136 presses, including runs with every core busy and with a real workload:
+
+| From the key press to | 95th percentile | Worst |
+|---|---|---|
+| Volume changed | 1.4 ms | 2.6 ms |
+| Frame composed by Windows | 10.9 ms | 31.4 ms |
+
+The two frame rows end at different moments, so they cannot be compared with each other.
 
 With the settings window closed, after the app had started:
 
