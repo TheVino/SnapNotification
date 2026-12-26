@@ -31,6 +31,8 @@ use windows::{
 const WM_WAKE: u32 = WM_APP + 20;
 const WM_APPLY: u32 = WM_APP + 21; // lparam: Box<Settings>
 const HIDE_TIMER: usize = 1;
+/// Moves the progress bar, once per second, only while it is on screen.
+const PROGRESS_TIMER: usize = 2;
 const FADE_IN_MS: f32 = 100.0;
 const FADE_OUT_MS: f32 = 200.0;
 
@@ -74,6 +76,8 @@ struct Flyout {
     /// The one the mouse went down on.
     pressed: Option<Action>,
     scale: f32,
+    /// Chosen when the flyout appears, so it does not jump when the focus moves.
+    monitor: Monitor,
     /// Pointer position when the flyout appeared.
     pointer: POINT,
 }
@@ -150,6 +154,7 @@ impl Flyout {
             if !keep {
                 self.current = Some(show);
             }
+            self.monitor = monitor();
             self.render();
             self.fade_to(1.0);
             self.restart_timer();
@@ -170,11 +175,12 @@ impl Flyout {
     fn button_at(&self, l: LPARAM) -> Option<Action> {
         let Some(View::Media { media, .. }) = self.view() else { return None };
         let at = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
-        layout::hit(self.theme.layout, self.scale, at).filter(|a| match a {
-            Action::Prev => media.can_prev,
-            Action::Next => media.can_next,
-            _ => true,
-        })
+        layout::hit(&layout::media(self.theme.layout, media.timeline.is_some()), self.scale, at)
+            .filter(|a| match a {
+                Action::Prev => media.can_prev,
+                Action::Next => media.can_next,
+                _ => true,
+            })
     }
 
     /// Draws the current state and puts the window in place, still at its current alpha.
@@ -184,7 +190,7 @@ impl Flyout {
             self.gpu = gpu;
             return;
         };
-        let m = monitor();
+        let m = &self.monitor;
         let scale = m.scale * self.theme.size as f32 / 100.0;
         let (w, h) = view.size(self.theme.layout);
         let size = ((w * scale).round() as i32, (h * scale).round() as i32);
@@ -201,8 +207,17 @@ impl Flyout {
             }
             gpu = None; // device lost: build it again, once
         }
+        let moving =
+            matches!(&view, View::Media { media, .. } if media.playing && media.timeline.is_some());
         self.gpu = gpu;
         self.scale = scale;
+        unsafe {
+            if moving {
+                SetTimer(Some(self.hwnd), PROGRESS_TIMER, 1000, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), PROGRESS_TIMER);
+            }
+        }
         let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, size.0, size.1, flags) };
     }
@@ -236,6 +251,7 @@ impl Flyout {
         self.set_alpha();
         if self.alpha == 0.0 {
             let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            let _ = unsafe { KillTimer(Some(self.hwnd), PROGRESS_TIMER) };
             self.current = None;
             self.hovered = false;
             self.button = None;
@@ -353,6 +369,7 @@ fn with(f: impl FnOnce(&mut Flyout)) {
 extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_WAKE => with(Flyout::wake),
+        WM_TIMER if w.0 == PROGRESS_TIMER => with(Flyout::render),
         WM_TIMER => with(Flyout::timer),
         WM_MOUSEMOVE => with(|f| f.hover(l)),
         WM_MOUSELEAVE => with(Flyout::leave),
@@ -410,6 +427,7 @@ fn run(settings: Settings, ready: mpsc::Sender<()>) -> Result<()> {
             button: None,
             pressed: None,
             scale: 1.0,
+            monitor: monitor(),
             pointer: POINT::default(),
         };
         flyout.restyle();
@@ -472,7 +490,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let long =
             "A title that is much too long to fit on a single line of any layout of the flyout";
+        let timeline = crate::media::Timeline {
+            position: std::time::Duration::from_secs(83),
+            duration: std::time::Duration::from_secs(225),
+            read_at: Instant::now(),
+        };
         let mut media = MediaState {
+            timeline: Some(timeline),
             title: long.into(),
             artist: "Artist".into(),
             playing: true,

@@ -3,10 +3,11 @@ use super::layout::{self, Area, BUTTONS};
 use crate::audio::VolumeState;
 use crate::keys::Action;
 use crate::labels::label;
-use crate::media::{Cover, MediaState};
+use crate::media::{Cover, MediaState, Timeline, clock};
 use crate::settings::{Lang, Layout};
 use crate::theme::Theme;
 use std::sync::Arc;
+use std::time::Instant;
 use windows::{
     Win32::{
         Foundation::*,
@@ -38,8 +39,8 @@ impl View<'_> {
         match self {
             View::Volume(_) => (280.0, ROW),
             View::Lock { .. } => (230.0, ROW),
-            View::Media { volume, .. } => {
-                let (w, h) = layout::media(layout).size;
+            View::Media { media, volume, .. } => {
+                let (w, h) = layout::media(layout, media.timeline.is_some()).size;
                 (w, if volume.is_some() { h + ROW - 8.0 } else { h })
             }
         }
@@ -65,6 +66,7 @@ pub struct Fonts {
     pub big_icon: IDWriteTextFormat,
     pub body: IDWriteTextFormat,
     pub small: IDWriteTextFormat,
+    pub small_right: IDWriteTextFormat,
     pub number: IDWriteTextFormat,
 }
 
@@ -103,6 +105,7 @@ impl Fonts {
                 big_icon: format(icons, 28.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 body: format(text, 14.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 small: format(text, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                small_right: format(text, 12.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 number: format(text, 14.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             })
         }
@@ -330,7 +333,7 @@ impl Painter<'_> {
         hovered: Option<Action>,
     ) -> Result<()> {
         let t = self.theme;
-        let l = layout::media(t.layout);
+        let l = layout::media(t.layout, m.timeline.is_some());
         match cover {
             Some(bitmap) => self.cover(bitmap, l.cover)?,
             None => {
@@ -341,6 +344,9 @@ impl Painter<'_> {
         let title = if m.title.trim().is_empty() { label(lang, "media") } else { &m.title };
         self.text(title, &self.fonts.body, area(l.title), t.text)?;
         self.text(&m.artist, &self.fonts.small, area(l.artist), t.text_dim)?;
+        if let (Some(place), Some(timeline)) = (l.progress, &m.timeline) {
+            self.progress(timeline, m.playing, place)?;
+        }
         for (place, action) in l.buttons.into_iter().zip(BUTTONS) {
             let (icon, enabled) = match action {
                 Action::Prev => ("\u{E892}", m.can_prev),
@@ -355,6 +361,21 @@ impl Painter<'_> {
             self.text(icon, &self.fonts.icon, area(place), c)?;
         }
         Ok(())
+    }
+
+    /// Elapsed time, bar, total time.
+    fn progress(&self, timeline: &Timeline, playing: bool, a: Area) -> Result<()> {
+        let t = self.theme;
+        let position = timeline.position(playing, Instant::now());
+        // "1:02:03" needs more room than "1:23".
+        let side = if timeline.duration.as_secs() >= 3600 { 52.0 } else { 36.0 };
+        let end = rect(a.x + a.w - side, a.y, side, a.h);
+        self.text(&clock(position), &self.fonts.small, rect(a.x, a.y, side, a.h), t.text_dim)?;
+        self.text(&clock(timeline.duration), &self.fonts.small_right, end, t.text_dim)?;
+        let (left, full, y) = (a.x + side, a.w - 2.0 * side, a.y + a.h / 2.0 - 1.5);
+        let filled = full * position.as_secs_f32() / timeline.duration.as_secs_f32();
+        self.round(rect(left, y, full, 3.0), 1.5, t.track)?;
+        self.round(rect(left, y, filled.max(3.0), 3.0), 1.5, t.text)
     }
 
     /// Fills the square, cutting what sticks out, with rounded corners.

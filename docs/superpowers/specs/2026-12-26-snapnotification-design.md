@@ -17,7 +17,7 @@ Success: with every CPU core busy, a volume key press changes the volume in unde
 
 1. Volume keys (up, down, mute): applied directly to the default playback device; Windows never sees them, so its own flyout never appears for them.
 2. Volume changes from any other source (an app, the Windows mixer, headset buttons): shown in the same flyout.
-3. Media keys (play/pause, next, previous, stop): sent straight to the current media session. The flyout shows the cover, title, artist and play state, with clickable previous, play/pause and next buttons.
+3. Media keys (play/pause, next, previous, stop): sent straight to the current media session. The flyout shows the cover, title, artist and play state, with clickable previous, play/pause and next buttons. It also shows the progress of the track or video with elapsed and total time (owner request, 2026-12-26), redrawn once per second only while the flyout is visible; players that report no duration get no bar.
 4. Caps Lock and Num Lock: the flyout shows the new state. These keys are observed, never blocked.
 5. Customization, applied live: position (drag, per monitor), size, time on screen, transparency, corner rounding, which flyouts are on (volume, media, lock keys), compact or large-cover layout, accent color, and themes.
 6. Themes: System, Light and Dark, plus a set of ready-made themes. The owner picks the set from image mockups before they are implemented.

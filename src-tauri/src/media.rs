@@ -5,6 +5,7 @@ use crate::flyout::{self, Show};
 use crate::keys::{Action, HAS_SESSION};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
+use std::time::{Duration, Instant};
 use windows::{
     Foundation::TypedEventHandler,
     Media::Control::{
@@ -17,7 +18,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Imaging::*,
-        System::Com::*,
+        System::{Com::*, SystemInformation::GetSystemTimeAsFileTime},
         UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP},
     },
     core::*,
@@ -33,8 +34,50 @@ pub struct Cover {
     pub pixels: Vec<u8>,
 }
 
+/// How far the track is, as of `read_at`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timeline {
+    pub position: Duration,
+    pub duration: Duration,
+    pub read_at: Instant,
+}
+
+impl Timeline {
+    // ponytail: assumes normal speed; at 2x the bar lags until the player reports again.
+    pub fn position(&self, playing: bool, now: Instant) -> Duration {
+        let moved =
+            if playing { now.saturating_duration_since(self.read_at) } else { Duration::ZERO };
+        (self.position + moved).min(self.duration)
+    }
+}
+
+/// From what the player reported, in WinRT's 100 ns units. Players only report now and then, so the
+/// time since `updated` counts too. None when the length is unknown, as in live streams.
+fn timeline(
+    start: i64,
+    end: i64,
+    position: i64,
+    updated: i64,
+    now: i64,
+    playing: bool,
+) -> Option<Timeline> {
+    let length = end.checked_sub(start).filter(|l| *l > 0)?;
+    let since = if playing && updated > 0 { now.saturating_sub(updated).max(0) } else { 0 };
+    let position = position.saturating_sub(start).max(0).saturating_add(since).min(length);
+    let time = |n: i64| Duration::from_nanos((n as u64).saturating_mul(100));
+    Some(Timeline { position: time(position), duration: time(length), read_at: Instant::now() })
+}
+
+/// 1:23, or 1:02:03 from one hour on.
+pub fn clock(time: Duration) -> String {
+    let s = time.as_secs();
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaState {
+    pub timeline: Option<Timeline>,
     pub title: String,
     pub artist: String,
     pub playing: bool,
@@ -70,7 +113,7 @@ impl Post {
 pub struct Media {
     post: Post,
     manager: Option<Manager>,
-    session: Option<(Session, i64, i64)>,
+    session: Option<(Session, [i64; 3])>,
     request: u32,
     state: MediaState,
 }
@@ -113,6 +156,7 @@ impl Media {
                 if title != self.state.title || artist != self.state.artist {
                     self.state.cover = None; // the new one is on its way
                 }
+                self.read_playback(); // the length is the new track's
                 self.state.title = title;
                 self.state.artist = artist;
                 self.publish();
@@ -126,9 +170,10 @@ impl Media {
     }
 
     fn follow_session(&mut self) {
-        if let Some((old, properties, playback)) = self.session.take() {
+        if let Some((old, [properties, playback, timeline])) = self.session.take() {
             let _ = old.RemoveMediaPropertiesChanged(properties);
             let _ = old.RemovePlaybackInfoChanged(playback);
+            let _ = old.RemoveTimelinePropertiesChanged(timeline);
         }
         self.state = MediaState::default();
         self.request += 1;
@@ -145,7 +190,13 @@ impl Media {
                 post.send(Event::PlaybackChanged);
                 Ok(())
             }));
-            self.session = Some((session, properties.unwrap_or(0), playback.unwrap_or(0)));
+            let timeline =
+                session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                    post.send(Event::PlaybackChanged);
+                    Ok(())
+                }));
+            self.session =
+                Some((session, [properties, playback, timeline].map(|token| token.unwrap_or(0))));
             self.read_playback();
             self.ask_properties();
         }
@@ -157,7 +208,7 @@ impl Media {
     }
 
     fn read_playback(&mut self) {
-        let Some((session, ..)) = &self.session else { return };
+        let Some((session, _)) = &self.session else { return };
         if let Ok(info) = session.GetPlaybackInfo() {
             self.state.playing = info.PlaybackStatus() == Ok(Status::Playing);
             if let Ok(controls) = info.Controls() {
@@ -165,10 +216,11 @@ impl Media {
                 self.state.can_next = controls.IsNextEnabled().unwrap_or(false);
             }
         }
+        self.state.timeline = read_timeline(session, self.state.playing).ok().flatten();
     }
 
     fn ask_properties(&mut self) {
-        let Some((session, ..)) = &self.session else { return };
+        let Some((session, _)) = &self.session else { return };
         self.request += 1;
         let (post, request) = (self.post, self.request);
         if let Ok(asked) = session.TryGetMediaPropertiesAsync() {
@@ -187,7 +239,7 @@ impl Media {
 
     /// Starts the command and does not wait for the player.
     pub fn command(&self, action: Action) {
-        let Some((session, ..)) = &self.session else { return };
+        let Some((session, _)) = &self.session else { return };
         let _ = match action {
             Action::PlayPause => session.TryTogglePlayPauseAsync(),
             Action::Next => session.TrySkipNextAsync(),
@@ -196,6 +248,15 @@ impl Media {
             _ => return,
         };
     }
+}
+
+fn read_timeline(session: &Session, playing: bool) -> Result<Option<Timeline>> {
+    let t = session.GetTimelineProperties()?;
+    let now = unsafe { GetSystemTimeAsFileTime() };
+    let now = (now.dwHighDateTime as i64) << 32 | now.dwLowDateTime as i64;
+    let (start, end, position) =
+        (t.StartTime()?.Duration, t.EndTime()?.Duration, t.Position()?.Duration);
+    Ok(timeline(start, end, position, t.LastUpdatedTime()?.UniversalTime, now, playing))
 }
 
 fn load_cover(properties: &Properties, post: Post, request: u32) -> Result<()> {
@@ -264,6 +325,60 @@ fn decode(bytes: &[u8]) -> Result<Cover> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SECOND: i64 = 10_000_000; // in WinRT's 100 ns units
+
+    #[test]
+    fn position_moves_only_while_playing() {
+        let start = Instant::now();
+        let t = Timeline {
+            position: Duration::from_secs(10),
+            duration: Duration::from_secs(60),
+            read_at: start,
+        };
+        let later = start + Duration::from_secs(5);
+        assert_eq!(t.position(true, later), Duration::from_secs(15));
+        assert_eq!(t.position(false, later), Duration::from_secs(10));
+        assert_eq!(t.position(true, start + Duration::from_secs(500)), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn timeline_counts_the_time_since_the_player_reported() {
+        let now = 1000 * SECOND;
+        let read = |pos, end, updated, playing| timeline(0, end, pos, updated, now, playing);
+        assert_eq!(
+            read(10 * SECOND, 60 * SECOND, now - 5 * SECOND, true).unwrap().position.as_secs(),
+            15
+        );
+        assert_eq!(
+            read(10 * SECOND, 60 * SECOND, now - 5 * SECOND, false).unwrap().position.as_secs(),
+            10
+        );
+        // Never reported, or reported in the future: the position as it is.
+        assert_eq!(read(10 * SECOND, 60 * SECOND, 0, true).unwrap().position.as_secs(), 10);
+        assert_eq!(
+            read(10 * SECOND, 60 * SECOND, now + SECOND, true).unwrap().position.as_secs(),
+            10
+        );
+        // Broken values stay inside the track.
+        assert_eq!(read(-SECOND, 60 * SECOND, now, true).unwrap().position.as_secs(), 0);
+        assert_eq!(read(90 * SECOND, 60 * SECOND, now, true).unwrap().position.as_secs(), 60);
+    }
+
+    #[test]
+    fn no_duration_means_no_timeline() {
+        assert!(timeline(0, 0, 5 * SECOND, 0, 0, true).is_none());
+        assert!(timeline(9, 3, 0, 0, 0, true).is_none());
+    }
+
+    #[test]
+    fn times_are_written_like_a_player() {
+        let clock = |s| clock(Duration::from_secs(s));
+        assert_eq!(
+            (clock(5), clock(83), clock(3723)),
+            ("0:05".into(), "1:23".into(), "1:02:03".into())
+        );
+    }
 
     #[test]
     fn decodes_and_shrinks_a_cover() {

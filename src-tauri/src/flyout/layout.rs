@@ -17,6 +17,7 @@ pub struct MediaLayout {
     pub artist: Area,
     /// Same order as BUTTONS.
     pub buttons: [Area; 3],
+    pub progress: Option<Area>,
 }
 
 pub const BUTTONS: [Action; 3] = [Action::Prev, Action::PlayPause, Action::Next];
@@ -25,30 +26,34 @@ fn row(x: f32, y: f32, side: f32, gap: f32) -> [Area; 3] {
     [0.0, 1.0, 2.0].map(|n| Area { x: x + n * (side + gap), y, w: side, h: side })
 }
 
-pub fn media(layout: Layout) -> MediaLayout {
+/// `progress`: the player tells how long the track is.
+pub fn media(layout: Layout, progress: bool) -> MediaLayout {
+    let more = if progress { 24.0 } else { 0.0 };
     match layout {
         Layout::Compact => MediaLayout {
-            size: (380.0, 80.0),
+            size: (380.0, 80.0 + more),
             cover: Area { x: 12.0, y: 12.0, w: 56.0, h: 56.0 },
             title: Area { x: 80.0, y: 18.0, w: 172.0, h: 22.0 },
             artist: Area { x: 80.0, y: 40.0, w: 172.0, h: 20.0 },
             buttons: row(260.0, 24.0, 32.0, 6.0),
+            progress: progress.then_some(Area { x: 12.0, y: 76.0, w: 356.0, h: 18.0 }),
         },
         Layout::Large => MediaLayout {
-            size: (300.0, 390.0),
+            size: (300.0, 390.0 + more),
             cover: Area { x: 12.0, y: 12.0, w: 276.0, h: 276.0 },
             title: Area { x: 16.0, y: 296.0, w: 268.0, h: 22.0 },
             artist: Area { x: 16.0, y: 318.0, w: 268.0, h: 20.0 },
-            buttons: row(84.0, 344.0, 36.0, 12.0),
+            buttons: row(84.0, 344.0 + more, 36.0, 12.0),
+            progress: progress.then_some(Area { x: 16.0, y: 344.0, w: 268.0, h: 18.0 }),
         },
     }
 }
 
 /// `at` in pixels from the top left of the flyout.
-pub fn hit(layout: Layout, scale: f32, at: (i32, i32)) -> Option<Action> {
+pub fn hit(l: &MediaLayout, scale: f32, at: (i32, i32)) -> Option<Action> {
     let (x, y) = (at.0 as f32 / scale, at.1 as f32 / scale);
     let inside = |a: &Area| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h;
-    let index = media(layout).buttons.iter().position(inside)?;
+    let index = l.buttons.iter().position(inside)?;
     Some(BUTTONS[index])
 }
 
@@ -56,19 +61,26 @@ pub fn hit(layout: Layout, scale: f32, at: (i32, i32)) -> Option<Action> {
 mod tests {
     use super::*;
 
+    const ALL: [(Layout, bool); 4] = [
+        (Layout::Compact, false),
+        (Layout::Compact, true),
+        (Layout::Large, false),
+        (Layout::Large, true),
+    ];
+
     fn center(r: Area) -> (i32, i32) {
         ((r.x + r.w / 2.0).round() as i32, (r.y + r.h / 2.0).round() as i32)
     }
 
     #[test]
     fn buttons_answer_at_their_center_at_every_size() {
-        for layout in [Layout::Compact, Layout::Large] {
-            let m = media(layout);
+        for (layout, progress) in ALL {
+            let m = media(layout, progress);
             for scale in [0.75, 1.0, 2.0] {
                 for (area, action) in m.buttons.iter().zip(BUTTONS) {
                     let (x, y) = center(*area);
                     let at = ((x as f32 * scale) as i32, (y as f32 * scale) as i32);
-                    assert_eq!(hit(layout, scale, at), Some(action), "{layout:?} {scale}");
+                    assert_eq!(hit(&m, scale, at), Some(action), "{layout:?} {progress} {scale}");
                 }
             }
         }
@@ -76,21 +88,31 @@ mod tests {
 
     #[test]
     fn everything_else_is_not_a_button() {
-        for layout in [Layout::Compact, Layout::Large] {
-            let m = media(layout);
-            assert_eq!(hit(layout, 1.0, center(m.cover)), None);
+        for (layout, progress) in ALL {
+            let m = media(layout, progress);
+            assert_eq!(hit(&m, 1.0, center(m.cover)), None);
             let gap = (m.buttons[0].x + m.buttons[0].w + m.buttons[1].x) / 2.0;
-            assert_eq!(hit(layout, 1.0, (gap as i32, center(m.buttons[0]).1)), None);
-            assert_eq!(hit(layout, 1.0, (-5, -5)), None);
+            assert_eq!(hit(&m, 1.0, (gap as i32, center(m.buttons[0]).1)), None);
+            assert_eq!(hit(&m, 1.0, (-5, -5)), None);
+        }
+    }
+
+    #[test]
+    fn progress_has_its_place_only_when_known() {
+        for layout in [Layout::Compact, Layout::Large] {
+            assert!(media(layout, false).progress.is_none());
+            assert!(media(layout, true).progress.is_some());
+            assert!(media(layout, true).size.1 > media(layout, false).size.1);
         }
     }
 
     #[test]
     fn nothing_overlaps_or_leaves_the_flyout() {
-        for layout in [Layout::Compact, Layout::Large] {
-            let m = media(layout);
+        for (layout, progress) in ALL {
+            let m = media(layout, progress);
             let mut all = vec![m.cover, m.title, m.artist];
             all.extend(m.buttons);
+            all.extend(m.progress);
             for (i, a) in all.iter().enumerate() {
                 assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= m.size.0 && a.y + a.h <= m.size.1);
                 for b in &all[i + 1..] {
