@@ -48,6 +48,8 @@ type Amount = 'size' | 'opacity' | 'radius' | 'time_ms'
 const css = ([r, g, b]: Rgb): string => `rgb(${r} ${g} ${b})`
 const toHex = (c: Rgb): string => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('')
 const fromHex = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb
+/** Windows draws the glass only with these corners. Same list as `backdrop` in theme.rs. */
+const GLASS_CORNERS = [0, 4, 8]
 const DEFAULT_ACCENT: Rgb = [0, 120, 212]
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -59,7 +61,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 /** Text that follows the language. */
-function text(key: Key, tag: 'span' | 'legend' | 'h2' = 'span'): HTMLElement {
+function text(key: Key, tag: 'span' | 'legend' | 'h2' | 'p' = 'span'): HTMLElement {
   const e = el(tag)
   e.dataset.t = key
   return e
@@ -73,6 +75,16 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
   function change(part: Partial<Settings>, save = true): void {
     settings = { ...settings, ...part }
     actions.set(settings, save)
+    showGlass()
+  }
+
+  const glass = text('glassOn', 'p')
+  glass.id = 'glass'
+  glass.className = 'note'
+  function showGlass(): void {
+    const key = !GLASS_CORNERS.includes(settings.radius) ? 'glassCorners' : settings.opacity === 100 ? 'glassOpacity' : 'glassOn'
+    glass.dataset.t = key
+    glass.textContent = t(settings.lang, key)
   }
 
   function radios(name: 'theme' | 'layout' | 'lang', value: string, ...content: (Node | string)[]): HTMLElement {
@@ -151,6 +163,12 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
     return el('fieldset', { className }, text(name, 'legend'), ...children)
   }
 
+  const radius = slider('radius', 'radius', 0, 24, 1, ' px')
+  const radiusInput = radius.querySelector('input')!
+  radiusInput.setAttribute('list', 'glass-corners')
+  radiusInput.setAttribute('aria-describedby', 'glass')
+  const marks = el('datalist', { id: 'glass-corners' }, ...GLASS_CORNERS.map((v) => el('option', { value: String(v) })))
+
   const reset = el('button', { type: 'button', name: 'reset' }, text('reset'))
   reset.addEventListener('click', () => actions.resetPosition())
 
@@ -162,7 +180,7 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
       group('layout', 'row choice', radios('layout', 'compact', text('layoutCompact')), radios('layout', 'large', text('layoutLarge'))),
       slider('size', 'size', 75, 200, 5, '%'),
       slider('opacity', 'opacity', 30, 100, 5, '%'),
-      slider('radius', 'radius', 0, 24, 1, ' px')),
+      marks, radius, glass),
     el('section', {}, text('behavior', 'h2'),
       slider('time_ms', 'time', 0.5, 10, 0.5, ' s', 1000),
       flag('show_volume', 'showVolume'),
@@ -184,6 +202,7 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
   function update(next: State): void {
     settings = next.settings
     for (const sync of syncs) sync(next)
+    showGlass()
     translate()
   }
   update(state)

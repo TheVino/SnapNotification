@@ -101,3 +101,18 @@ it('app switches and position reset have their own actions', () => {
   expect(actions.resetPosition).toHaveBeenCalledOnce()
   expect(actions.set).not.toHaveBeenCalled()
 })
+
+it('says when the glass effect is off, and why', () => {
+  const note = (): string | undefined => root.querySelector<HTMLElement>('#glass')!.dataset.t
+  expect(note()).toBe('glassOn')
+  slide(get('radius'), '12', 'input')
+  expect(note()).toBe('glassCorners')
+  expect(root.querySelector('#glass')!.textContent).toBe(TABLES.pt.glassCorners)
+  slide(get('radius'), '4', 'input')
+  expect(note()).toBe('glassOn')
+  slide(get('opacity'), '100', 'input')
+  expect(note()).toBe('glassOpacity')
+  update(state())
+  expect(note()).toBe('glassOn')
+  expect([...root.querySelectorAll<HTMLOptionElement>('#glass-corners option')].map((o) => o.value)).toEqual(['0', '4', '8'])
+})
