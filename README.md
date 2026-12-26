@@ -1,0 +1,93 @@
+# SnapNotification
+
+A fast, customizable volume, media and lock-key flyout for Windows 11. It takes the place of the Windows volume popup and keeps answering when the processor is busy. Built with Tauri v2, Rust and vanilla TypeScript.
+
+## What it does
+
+- Volume keys change the volume at once and show the flyout. The Windows popup does not appear for them.
+- Media keys go straight to the app that is playing. The flyout shows the cover, title, artist, elapsed and total time, and buttons for previous, play/pause and next.
+- Click or drag the volume bar to set the volume, and the progress bar to move through the song or video (if the player allows it).
+- Caps Lock and Num Lock show their new state.
+- Ten themes besides System: Light, Dark, Midnight, Black, Arctic, Forest, Grape, Ember, Sand and Rose.
+- You choose the accent color, size, opacity, rounded corners, time on screen, compact or large-cover layout, and which flyouts appear.
+- Drag the flyout to any place, separately on each monitor.
+- In Portuguese (pt-BR) or English. On the first run it is Portuguese if Windows is in Portuguese, otherwise English.
+- It makes no network requests, needs no administrator rights and never takes the focus from your game.
+
+To open the settings, click the tray icon. Its right-click menu also has pause, which gives the keys back to Windows, and quit.
+
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+
+## Download
+
+Open the [latest release](https://github.com/TheVino/SnapNotification/releases/latest) and download one of these files:
+
+| File | Pick it if |
+|---|---|
+| `SnapNotification_x.y.z_x64-setup.exe` | You want a normal install, with a Start menu entry and an uninstaller. Recommended for most people. |
+| `SnapNotification_x.y.z_x64-portable.zip` | You prefer not to install anything. Unzip it to any folder and run `snapnotification.exe`. |
+
+Both run the same program. It is tested on Windows 11. It should also run on Windows 10, with a solid background, but that is not tested. The settings window needs the WebView2 runtime, which Windows 11 already includes. The installer asks for English or Portuguese (Brazil); this does not set the language of the app.
+
+### "Windows protected your PC"
+
+Windows shows this blue screen for programs that have no paid code-signing certificate, and this free project has none. It does not mean a virus was found. Click "More info", then "Run anyway". It usually appears only the first time you open the file.
+
+### Can I trust the file? (optional)
+
+The app reads volume, media and lock keys through a Windows keyboard hook. A hook sees every key, so it is fair to ask what it does with the others: it passes them on, and never stores or sends them. The code is in [src-tauri/src/keys.rs](src-tauri/src/keys.rs).
+
+The release files are built by GitHub's servers from this repository, not on the author's PC. You can check this yourself:
+
+1. **The file is exactly the one published here.** Open PowerShell in the folder where you saved it and run:
+
+   ```powershell
+   Get-FileHash .\SnapNotification_1.0.0_x64-setup.exe
+   ```
+
+   Compare the long code it prints with the line for the same file in `SHA256SUMS.txt` on the release page. Upper or lower case does not matter. If one character differs, do not run the file.
+
+2. **GitHub built the file from this code** (for people who use the [GitHub CLI](https://cli.github.com/)):
+
+   ```
+   gh attestation verify SnapNotification_1.0.0_x64-setup.exe --repo TheVino/SnapNotification
+   ```
+
+Both checks work the same way for the `.zip`.
+
+### Removing it
+
+- **Installer:** use "Add or remove programs". The uninstaller also removes the "Start with Windows" entry.
+- **Portable:** if you turned on "Start with Windows", turn it off first. Then choose "Quit" in the tray menu and delete the folder.
+
+Settings are stored in `%APPDATA%\com.thevino.snapnotification`, and the settings window keeps its cache in `%LOCALAPPDATA%\com.thevino.snapnotification`. If those folders are still there afterwards, delete them.
+
+## Known limits
+
+- Games in exclusive fullscreen hide the flyout, because Windows allows no other window there. The volume still changes. Borderless fullscreen works.
+- Volume buttons on some Bluetooth headsets are handled by Windows before any app sees them. The Windows popup may then appear together with this one.
+- Live streams, and players that do not report a length, show no progress bar.
+
+## How it stays fast
+
+The keyboard hook has a thread of its own that only decides whether a key is ours and passes it along. Volume and media run on a second thread, and the flyout, a native window drawn with Direct2D, on a third. The web view exists only while the settings window is open.
+
+Measurements and method: [docs/performance.md](docs/performance.md).
+
+## Build from source
+
+Requirements: Node 24, Rust (stable) and the MSVC build tools (Visual Studio Build Tools with the C++ workload).
+
+```
+npm ci
+npm run tauri dev      # run in development
+npm run tauri build    # NSIS installer in src-tauri/target/release/bundle/nsis/
+npm test               # settings window tests (Vitest)
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+`cargo test` needs the built frontend, so run `npm run build` first.
+
+## License
+
+[MIT](LICENSE).
