@@ -1,6 +1,10 @@
 //! Where things are in the media flyout, in DIPs. Drawing and clicks share these areas.
 use crate::keys::Action;
 use crate::settings::Layout;
+use std::time::Duration;
+
+pub const PAD: f32 = 16.0;
+pub const ROW: f32 = 48.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
@@ -8,6 +12,21 @@ pub struct Area {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+}
+
+impl Area {
+    /// How far along the area `x` is, from 0 to 1. `x` in pixels from the left of the flyout.
+    pub fn fraction(&self, x: i32, scale: f32) -> f32 {
+        ((x as f32 / scale - self.x) / self.w).clamp(0.0, 1.0)
+    }
+}
+
+/// What the mouse can use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    Button(Action),
+    Volume,
+    Progress,
 }
 
 pub struct MediaLayout {
@@ -49,12 +68,23 @@ pub fn media(layout: Layout, progress: bool) -> MediaLayout {
     }
 }
 
+/// Where the volume bar takes clicks: as wide as the bar, but taller. `top`: of the volume row.
+pub fn volume_bar(top: f32, width: f32) -> Area {
+    Area { x: PAD + 32.0, y: top + ROW / 2.0 - 12.0, w: width - 2.0 * PAD - 72.0, h: 24.0 }
+}
+
+/// The bar between the two times.
+pub fn progress_bar(progress: Area, duration: Duration) -> Area {
+    // "1:02:03" needs more room than "1:23".
+    let side = if duration.as_secs() >= 3600 { 52.0 } else { 36.0 };
+    Area { x: progress.x + side, w: progress.w - 2.0 * side, ..progress }
+}
+
 /// `at` in pixels from the top left of the flyout.
-pub fn hit(l: &MediaLayout, scale: f32, at: (i32, i32)) -> Option<Action> {
+pub fn hit(targets: &[(Target, Area)], scale: f32, at: (i32, i32)) -> Option<(Target, Area)> {
     let (x, y) = (at.0 as f32 / scale, at.1 as f32 / scale);
     let inside = |a: &Area| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h;
-    let index = l.buttons.iter().position(inside)?;
-    Some(BUTTONS[index])
+    targets.iter().find(|(_, a)| inside(a)).copied()
 }
 
 #[cfg(test)]
@@ -72,6 +102,21 @@ mod tests {
         ((r.x + r.w / 2.0).round() as i32, (r.y + r.h / 2.0).round() as i32)
     }
 
+    fn buttons(m: &MediaLayout) -> Vec<(Target, Area)> {
+        BUTTONS.map(Target::Button).into_iter().zip(m.buttons).collect()
+    }
+
+    #[test]
+    fn a_place_on_a_bar_is_a_fraction_of_it() {
+        let bar = Area { x: 50.0, y: 0.0, w: 200.0, h: 24.0 };
+        assert_eq!(bar.fraction(210, 1.0), 0.8);
+        assert_eq!(bar.fraction(420, 2.0), 0.8);
+        assert_eq!(bar.fraction(50, 1.0), 0.0);
+        // Dragging goes on outside the bar, and outside the window.
+        assert_eq!(bar.fraction(-300, 1.0), 0.0);
+        assert_eq!(bar.fraction(900, 1.0), 1.0);
+    }
+
     #[test]
     fn buttons_answer_at_their_center_at_every_size() {
         for (layout, progress) in ALL {
@@ -80,7 +125,9 @@ mod tests {
                 for (area, action) in m.buttons.iter().zip(BUTTONS) {
                     let (x, y) = center(*area);
                     let at = ((x as f32 * scale) as i32, (y as f32 * scale) as i32);
-                    assert_eq!(hit(&m, scale, at), Some(action), "{layout:?} {progress} {scale}");
+                    let found = hit(&buttons(&m), scale, at).map(|t| t.0);
+                    let wanted = Some(Target::Button(action));
+                    assert_eq!(found, wanted, "{layout:?} {progress} {scale}");
                 }
             }
         }
@@ -90,10 +137,10 @@ mod tests {
     fn everything_else_is_not_a_button() {
         for (layout, progress) in ALL {
             let m = media(layout, progress);
-            assert_eq!(hit(&m, 1.0, center(m.cover)), None);
+            assert_eq!(hit(&buttons(&m), 1.0, center(m.cover)), None);
             let gap = (m.buttons[0].x + m.buttons[0].w + m.buttons[1].x) / 2.0;
-            assert_eq!(hit(&m, 1.0, (gap as i32, center(m.buttons[0]).1)), None);
-            assert_eq!(hit(&m, 1.0, (-5, -5)), None);
+            assert_eq!(hit(&buttons(&m), 1.0, (gap as i32, center(m.buttons[0]).1)), None);
+            assert_eq!(hit(&buttons(&m), 1.0, (-5, -5)), None);
         }
     }
 

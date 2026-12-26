@@ -3,14 +3,21 @@ use crate::audio::Audio;
 use crate::flyout::{self, Show};
 use crate::keys::{Action, WM_ACTION};
 use crate::media::{Media, WM_MEDIA};
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc;
+use std::time::Duration;
 use windows::Win32::{
+    Foundation::*,
     System::{Com::*, Threading::*},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 pub const WM_VOLUME_CHANGED: u32 = WM_APP + 10;
 pub const WM_DEVICE_CHANGED: u32 = WM_APP + 11;
+const WM_SET_VOLUME: u32 = WM_APP + 13; // wparam: percent
+const WM_SEEK: u32 = WM_APP + 14; // wparam: milliseconds into the track
+
+static TID: AtomicU32 = AtomicU32::new(0);
 
 fn run(ready: mpsc::Sender<u32>) {
     let mut m = MSG::default();
@@ -48,6 +55,11 @@ fn run(ready: mpsc::Sender<u32>) {
                     }
                 }
             }
+            WM_SET_VOLUME => audio.as_mut().and_then(|a| a.set(m.wParam.0 as u8)),
+            WM_SEEK => {
+                media.seek(Duration::from_millis(m.wParam.0 as u64));
+                None
+            }
             WM_VOLUME_CHANGED => audio.as_mut().and_then(|a| a.changed_outside()),
             WM_MEDIA => {
                 media.handle(m.lParam);
@@ -81,5 +93,19 @@ fn run(ready: mpsc::Sender<u32>) {
 pub fn start() -> u32 {
     let (ready, wait) = mpsc::channel();
     std::thread::spawn(move || run(ready));
-    wait.recv().unwrap_or(0)
+    let tid = wait.recv().unwrap_or(0);
+    TID.store(tid, SeqCst);
+    tid
+}
+
+fn post(message: u32, value: usize) {
+    let _ = unsafe { PostThreadMessageW(TID.load(SeqCst), message, WPARAM(value), LPARAM(0)) };
+}
+
+pub fn set_volume(percent: u8) {
+    post(WM_SET_VOLUME, percent as usize);
+}
+
+pub fn seek(to: Duration) {
+    post(WM_SEEK, to.as_millis() as usize);
 }

@@ -132,6 +132,18 @@ impl Audio {
         self.read()
     }
 
+    /// Choosing a volume by hand also unmutes, unless it is zero.
+    fn try_set(&self, percent: u8) -> Result<VolumeState> {
+        let v = self.endpoint()?;
+        unsafe {
+            v.SetMasterVolumeLevelScalar(percent.min(100) as f32 / 100.0, &OURS)?;
+            if percent > 0 && v.GetMute()?.as_bool() {
+                v.SetMute(false, &OURS)?;
+            }
+        }
+        self.read()
+    }
+
     fn try_mute(&self) -> Result<VolumeState> {
         let v = self.endpoint()?;
         unsafe { v.SetMute(!v.GetMute()?.as_bool(), &OURS)? };
@@ -151,6 +163,10 @@ impl Audio {
 
     pub fn step(&mut self, up: bool) -> Option<VolumeState> {
         self.change(|a| a.try_step(up))
+    }
+
+    pub fn set(&mut self, percent: u8) -> Option<VolumeState> {
+        self.change(|a| a.try_set(percent))
     }
 
     pub fn toggle_mute(&mut self) -> Option<VolumeState> {

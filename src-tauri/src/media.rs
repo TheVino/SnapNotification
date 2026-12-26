@@ -68,6 +68,12 @@ fn timeline(
     Some(Timeline { position: time(position), duration: time(length), read_at: Instant::now() })
 }
 
+/// The place `to` into a track, in WinRT's units. Tracks need not start at zero.
+fn seek_ticks(start: i64, end: i64, to: Duration) -> i64 {
+    let to = i64::try_from(to.as_nanos() / 100).unwrap_or(i64::MAX);
+    start.saturating_add(to).min(end.max(start))
+}
+
 /// 1:23, or 1:02:03 from one hour on.
 pub fn clock(time: Duration) -> String {
     let s = time.as_secs();
@@ -83,6 +89,7 @@ pub struct MediaState {
     pub playing: bool,
     pub can_prev: bool,
     pub can_next: bool,
+    pub can_seek: bool,
     pub cover: Option<Arc<Cover>>,
 }
 
@@ -214,6 +221,7 @@ impl Media {
             if let Ok(controls) = info.Controls() {
                 self.state.can_prev = controls.IsPreviousEnabled().unwrap_or(false);
                 self.state.can_next = controls.IsNextEnabled().unwrap_or(false);
+                self.state.can_seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
             }
         }
         self.state.timeline = read_timeline(session, self.state.playing).ok().flatten();
@@ -248,6 +256,19 @@ impl Media {
             _ => return,
         };
     }
+
+    pub fn seek(&self, to: Duration) {
+        if let Some((session, _)) = &self.session {
+            let _ = seek_in(session, to);
+        }
+    }
+}
+
+/// Does not wait for the player either.
+fn seek_in(session: &Session, to: Duration) -> Result<()> {
+    let t = session.GetTimelineProperties()?;
+    let ticks = seek_ticks(t.StartTime()?.Duration, t.EndTime()?.Duration, to);
+    session.TryChangePlaybackPositionAsync(ticks).map(|_| ())
 }
 
 fn read_timeline(session: &Session, playing: bool) -> Result<Option<Timeline>> {
@@ -369,6 +390,15 @@ mod tests {
     fn no_duration_means_no_timeline() {
         assert!(timeline(0, 0, 5 * SECOND, 0, 0, true).is_none());
         assert!(timeline(9, 3, 0, 0, 0, true).is_none());
+    }
+
+    #[test]
+    fn seeking_counts_from_the_start_and_stays_inside_the_track() {
+        let to = |s| seek_ticks(3 * SECOND, 63 * SECOND, Duration::from_secs(s));
+        assert_eq!(to(48), 51 * SECOND);
+        assert_eq!(to(0), 3 * SECOND);
+        assert_eq!(to(500), 63 * SECOND);
+        assert_eq!(seek_ticks(9, 3, Duration::from_secs(1)), 9);
     }
 
     #[test]

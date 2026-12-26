@@ -6,13 +6,15 @@ mod slot;
 
 pub use slot::Show;
 
+use crate::action;
 use crate::audio::VolumeState;
-use crate::keys::{self, Action};
+use crate::keys;
 use crate::labels::label;
 use crate::media::{MediaState, Timeline};
 use crate::settings::{Place, Settings};
 use crate::theme::{self, Theme};
 use draw::{Fonts, Gpu, View};
+use layout::{Area, Target};
 use place::Rect;
 use slot::Slot;
 use std::cell::RefCell;
@@ -80,10 +82,14 @@ struct Flyout {
     volume: VolumeState,
     /// While the settings window is open the flyout stays on screen, with sample media if needed.
     preview: Option<MediaState>,
-    /// The button under the pointer.
-    button: Option<Action>,
-    /// The one the mouse went down on.
-    pressed: Option<Action>,
+    /// The button or bar under the pointer.
+    over: Option<Target>,
+    /// The button the mouse went down on.
+    pressed: Option<Target>,
+    /// The bar being dragged, and how far along it the pointer is, from 0 to 1.
+    slide: Option<(Target, Area, f32)>,
+    /// Length of the track when dragging began, to notice another one.
+    slide_length: Option<Duration>,
     /// Pointer and window positions when dragging began.
     drag: Option<(POINT, RECT)>,
     moved: Moved,
@@ -127,6 +133,15 @@ fn monitor_info(handle: HMONITOR) -> Monitor {
     }
 }
 
+/// Of a mouse message, in pixels from the top left of the flyout.
+fn point(l: LPARAM) -> (i32, i32) {
+    (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32)
+}
+
+fn percent(fraction: f32) -> u8 {
+    (fraction * 100.0).round() as u8
+}
+
 fn theme_for(settings: &Settings) -> Theme {
     let dark = theme::windows_dark();
     // The accent shade must suit the theme's own background, not the Windows one.
@@ -153,9 +168,18 @@ impl Flyout {
         shows.retain_mut(|s| {
             if let Show::Volume(v) | Show::VolumeInfo(v) = s {
                 self.volume = *v;
+                if let Some(Show::Volume(shown)) = &mut self.current {
+                    *shown = *v;
+                    news = true;
+                }
             }
             let Show::MediaInfo(info) = s else { return true };
             self.media = info.take();
+            // Another track or none: what is being dragged is no longer there.
+            let length = self.media.as_ref().and_then(|m| m.timeline).map(|t| t.duration);
+            if matches!(self.slide, Some((Target::Progress, ..))) && length != self.slide_length {
+                self.end_slide();
+            }
             news = true;
             false
         });
@@ -179,7 +203,9 @@ impl Flyout {
             if !keep {
                 self.current = Some(show);
             }
-            self.monitor = monitor();
+            if !self.hovered {
+                self.monitor = monitor(); // never move away from under the mouse
+            }
             self.render();
             self.fade_to(1.0);
             #[cfg(feature = "latency-log")]
@@ -191,24 +217,21 @@ impl Flyout {
     fn view(&self) -> Option<View<'_>> {
         let media =
             self.media.as_ref().or(self.preview.as_ref()).filter(|_| self.settings.show_media);
-        let with_media = |media, volume| View::Media { media, volume, hovered: self.button };
+        let over = self.slide.map(|s| s.0).or(self.over);
+        let seek = self.slide.filter(|s| s.0 == Target::Progress).map(|s| s.2);
+        let with_media = |media, volume| View::Media { media, volume, over, seek };
         Some(match self.current.as_ref()? {
-            Show::Volume(v) => media.map_or(View::Volume(*v), |m| with_media(m, Some(*v))),
+            Show::Volume(v) => {
+                media.map_or(View::Volume { volume: *v, over }, |m| with_media(m, Some(*v)))
+            }
             Show::Lock { caps, on } => View::Lock { caps: *caps, on: *on },
             Show::Media => with_media(media?, None::<VolumeState>),
             Show::MediaInfo(_) | Show::VolumeInfo(_) => return None,
         })
     }
 
-    fn button_at(&self, l: LPARAM) -> Option<Action> {
-        let Some(View::Media { media, .. }) = self.view() else { return None };
-        let at = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
-        layout::hit(&layout::media(self.theme.layout, media.timeline.is_some()), self.scale, at)
-            .filter(|a| match a {
-                Action::Prev => media.can_prev,
-                Action::Next => media.can_next,
-                _ => true,
-            })
+    fn target_at(&self, l: LPARAM) -> Option<(Target, Area)> {
+        layout::hit(&self.view()?.targets(self.theme.layout), self.scale, point(l))
     }
 
     /// Draws the current state and puts the window in place, still at its current alpha.
@@ -285,7 +308,8 @@ impl Flyout {
             crate::trace::write();
             self.current = None;
             self.hovered = false;
-            self.button = None;
+            self.over = None;
+            self.slide = None;
         }
     }
 
@@ -318,6 +342,7 @@ impl Flyout {
                 artist: label(self.settings.lang, "sample_artist").into(),
                 can_prev: true,
                 can_next: true,
+                can_seek: true,
                 ..Default::default()
             });
             self.current = Some(Show::Volume(self.volume));
@@ -332,8 +357,17 @@ impl Flyout {
     }
 
     fn press(&mut self, l: LPARAM) {
-        self.pressed = self.button_at(l);
-        if self.pressed.is_none() && self.settings.unlocked {
+        self.enter(); // it may have appeared under a resting pointer
+        self.pressed = None;
+        let target = self.target_at(l);
+        if let Some((bar @ (Target::Volume | Target::Progress), place)) = target {
+            unsafe { SetCapture(self.hwnd) };
+            self.slide_length = self.media.as_ref().and_then(|m| m.timeline).map(|t| t.duration);
+            self.slide = Some((bar, place, -1.0));
+            self.slide_to(l);
+        } else if let Some((button, _)) = target {
+            self.pressed = Some(button);
+        } else if self.settings.unlocked {
             let (mut at, mut from) = (POINT::default(), RECT::default());
             unsafe {
                 let _ = GetCursorPos(&mut at);
@@ -371,6 +405,10 @@ impl Flyout {
             let _ = unsafe { SetWindowPos(self.hwnd, None, x, y, 0, 0, flags) };
             return;
         }
+        if self.slide.is_some() {
+            self.slide_to(l);
+            return;
+        }
         // A flyout that appears under a resting pointer gets a move message too. That is not a hover:
         // it would never hide.
         let mut now = POINT::default();
@@ -378,11 +416,38 @@ impl Flyout {
         if !self.hovered && now == self.pointer {
             return;
         }
-        let button = self.button_at(l);
-        if button != self.button {
-            self.button = button;
+        let over = self.target_at(l).map(|t| t.0);
+        if over != self.over {
+            self.over = over;
             self.render();
         }
+        self.enter();
+    }
+
+    /// The volume follows the pointer. A track moves only when the button is let go.
+    fn slide_to(&mut self, l: LPARAM) {
+        let Some((bar, place, old)) = self.slide else { return };
+        let new = place.fraction(point(l).0, self.scale);
+        self.slide = Some((bar, place, new));
+        if bar == Target::Progress {
+            self.render();
+        } else if percent(new) != percent(old) || old < 0.0 {
+            action::set_volume(percent(new));
+        }
+    }
+
+    /// Leaving is not noticed while a bar is dragged, so ask again: if the pointer is already
+    /// outside, Windows answers at once.
+    fn end_slide(&mut self) -> Option<(Target, Area, f32)> {
+        let slide = self.slide.take()?;
+        let _ = unsafe { ReleaseCapture() };
+        self.hovered = false;
+        self.enter();
+        Some(slide)
+    }
+
+    /// The pointer is on the flyout: it stays until the pointer leaves.
+    fn enter(&mut self) {
         if !self.hovered {
             self.hovered = true;
             let mut track = TRACKMOUSEEVENT {
@@ -397,9 +462,12 @@ impl Flyout {
     }
 
     fn leave(&mut self) {
+        if self.slide.is_some() {
+            return; // still in use
+        }
         self.hovered = false;
         self.pressed = None;
-        if self.button.take().is_some() {
+        if self.over.take().is_some() {
             self.render();
         }
         self.restart_timer();
@@ -407,14 +475,27 @@ impl Flyout {
 
     /// A click counts when the button goes down and up on the same place.
     fn release(&mut self, l: LPARAM) {
+        if let Some((bar, _, fraction)) = self.end_slide() {
+            let timeline = self.media.as_mut().and_then(|m| m.timeline.as_mut());
+            if let (Target::Progress, Some(t)) = (bar, timeline) {
+                // Shown at once; the player reports the real position a moment later.
+                t.position = t.duration.mul_f32(fraction);
+                t.read_at = Instant::now();
+                action::seek(t.position);
+            }
+            self.render();
+            return;
+        }
         if self.drag.take().is_some() {
             let _ = unsafe { ReleaseCapture() };
             self.drop_here();
             return;
         }
         let pressed = self.pressed.take();
-        if pressed.is_some() && pressed == self.button_at(l) {
-            pressed.into_iter().for_each(keys::send);
+        if let Some(Target::Button(action)) = pressed
+            && pressed == self.target_at(l).map(|t| t.0)
+        {
+            keys::send(action);
         }
     }
 
@@ -481,7 +562,11 @@ extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             let settings = unsafe { Box::from_raw(l.0 as *mut Settings) };
             with(|f| f.apply(*settings));
         }
-        WM_CAPTURECHANGED => with(|f| f.drag = None), // something else took the mouse
+        // Something else took the mouse.
+        WM_CAPTURECHANGED => with(|f| {
+            f.drag = None;
+            f.end_slide();
+        }),
         WM_PREVIEW => with(|f| f.set_preview(w.0 == 1)),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => with(Flyout::restyle),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -529,8 +614,10 @@ fn run(settings: Settings, moved: Moved, ready: mpsc::Sender<()>) -> Result<()> 
             media: None,
             volume: VolumeState { percent: 50, muted: false },
             preview: None,
-            button: None,
+            over: None,
             pressed: None,
+            slide: None,
+            slide_length: None,
             drag: None,
             moved,
             scale: 1.0,
