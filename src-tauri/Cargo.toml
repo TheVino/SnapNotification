@@ -11,6 +11,13 @@ rust-version = "1.92"
 name = "app_lib"
 crate-type = ["rlib"]
 
+[features]
+latency-log = [] # see benchmark/
+
+[[example]]
+name = "stress"
+path = "../benchmark/stress.rs"
+
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }
 

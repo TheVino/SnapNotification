@@ -68,6 +68,10 @@ fn run(ready: mpsc::Sender<u32>) {
             }
         };
         if let Some(v) = volume {
+            #[cfg(feature = "latency-log")]
+            if m.message == WM_ACTION {
+                crate::trace::volume_set((m.wParam.0 >> 32) as u32, m.lParam.0 as i64);
+            }
             flyout::show(Show::Volume(v));
         }
     }

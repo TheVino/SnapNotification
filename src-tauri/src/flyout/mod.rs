@@ -182,6 +182,8 @@ impl Flyout {
             self.monitor = monitor();
             self.render();
             self.fade_to(1.0);
+            #[cfg(feature = "latency-log")]
+            crate::trace::presented();
             self.restart_timer();
         }
     }
@@ -279,6 +281,8 @@ impl Flyout {
         if self.alpha == 0.0 {
             let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
             let _ = unsafe { KillTimer(Some(self.hwnd), PROGRESS_TIMER) };
+            #[cfg(feature = "latency-log")]
+            crate::trace::write();
             self.current = None;
             self.hovered = false;
             self.button = None;

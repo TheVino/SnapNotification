@@ -6,6 +6,8 @@ mod labels;
 mod media;
 mod settings;
 mod theme;
+#[cfg(feature = "latency-log")]
+mod trace;
 
 use labels::label;
 use serde::Serialize;
@@ -140,7 +142,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         CheckMenuItem::with_id(app, "pause", label(lang, "pause"), true, false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", label(lang, "quit"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &pause, &quit])?;
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "latency-log"))]
     menu.append(&MenuItem::with_id(app, "drop", "Debug: drop hook", true, None::<&str>)?)?;
     app.manage(App { file, settings: Mutex::new(settings), open, pause, quit });
 
@@ -176,7 +178,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.on_menu_event(|app, event| match event.id().as_ref() {
         "settings" => open_settings(app),
         "pause" => set_paused(app.clone(), !keys::paused()),
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "latency-log"))]
         "drop" => keys::drop_hook(),
         "quit" => app.exit(0),
         _ => {}

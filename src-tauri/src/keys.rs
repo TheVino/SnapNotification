@@ -87,7 +87,7 @@ pub fn hook_lost(raw_time: u32, last_hook_time: u32) -> bool {
 /// lparam: QPC at hook entry.
 pub const WM_ACTION: u32 = WM_APP + 1;
 const WM_PAUSE: u32 = WM_APP + 2;
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "latency-log"))]
 const WM_DROP: u32 = WM_APP + 3;
 
 pub static HAS_AUDIO: AtomicBool = AtomicBool::new(false);
@@ -215,7 +215,7 @@ fn run(ready: mpsc::Sender<()>) -> Result<()> {
                     hook.install();
                     let _ = hook.watch(true);
                 }
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, feature = "latency-log"))]
                 WM_DROP => hook.remove(),
                 _ => {}
             }
@@ -256,7 +256,7 @@ pub fn paused() -> bool {
 }
 
 /// Pretends Windows removed the hook, to test the recovery.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "latency-log"))]
 pub fn drop_hook() {
     tell(WM_DROP, 0);
 }
