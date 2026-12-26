@@ -10,7 +10,7 @@ A fast, customizable volume, media and lock-key flyout for Windows 11. It takes 
 - Caps Lock and Num Lock show their new state.
 - Ten themes besides System: Light, Dark, Midnight, Black, Arctic, Forest, Grape, Ember, Sand and Rose.
 - You choose the accent color, size, opacity, rounded corners, time on screen, compact or large-cover layout, and which flyouts appear.
-- Drag the flyout to any place, separately on each monitor.
+- Turn on "Allow dragging the flyout" in the settings to put it in any place, separately on each monitor.
 - In Portuguese (pt-BR) or English. On the first run it is Portuguese if Windows is in Portuguese, otherwise English.
 - It makes no network requests, needs no administrator rights and never takes the focus from your game.
 
@@ -35,7 +35,7 @@ Windows shows this blue screen for programs that have no paid code-signing certi
 
 ### Can I trust the file? (optional)
 
-The app reads volume, media and lock keys through a Windows keyboard hook. A hook sees every key, so it is fair to ask what it does with the others: it passes them on, and never stores or sends them. The code is in [src-tauri/src/keys.rs](src-tauri/src/keys.rs).
+The app reads volume, media and lock keys through a Windows keyboard hook. It also listens to raw keyboard input, only to notice when Windows has removed that hook. Both see every key, so it is fair to ask what the app does with the others: it passes them on and never stores or sends them. The code is in [src-tauri/src/keys.rs](src-tauri/src/keys.rs).
 
 The release files are built by GitHub's servers from this repository, not on the author's PC. You can check this yourself:
 
@@ -66,6 +66,7 @@ Settings are stored in `%APPDATA%\com.thevino.snapnotification`, and the setting
 
 - Games in exclusive fullscreen hide the flyout, because Windows allows no other window there. The volume still changes. Borderless fullscreen works.
 - Volume buttons on some Bluetooth headsets are handled by Windows before any app sees them. The Windows popup may then appear together with this one.
+- While a program running as administrator has the focus (Task Manager, some games), Windows does not show the keys to this app. The Windows popup then appears as well.
 - Live streams, and players that do not report a length, show no progress bar.
 
 ## How it stays fast

@@ -34,6 +34,8 @@ use windows::{
 const WM_WAKE: u32 = WM_APP + 20;
 const WM_APPLY: u32 = WM_APP + 21; // lparam: Box<Settings>
 const WM_PREVIEW: u32 = WM_APP + 22; // wparam: 1 on, 0 off
+/// In the wparam of mouse messages: the left button is down.
+const MK_LBUTTON: usize = 1;
 const HIDE_TIMER: usize = 1;
 /// Moves the progress bar, once per second, only while it is on screen.
 const PROGRESS_TIMER: usize = 2;
@@ -205,6 +207,8 @@ impl Flyout {
             }
             if !self.hovered {
                 self.monitor = monitor(); // never move away from under the mouse
+                // It may land under a resting pointer.
+                let _ = unsafe { GetCursorPos(&mut self.pointer) };
             }
             self.render();
             self.fade_to(1.0);
@@ -242,8 +246,8 @@ impl Flyout {
             return;
         };
         let m = &self.monitor;
-        let scale = m.scale * self.theme.size as f32 / 100.0;
         let (w, h) = view.size(self.theme.layout);
+        let scale = place::fit(m.work, (w, h), m.scale * self.theme.size as f32 / 100.0);
         let size = ((w * scale).round() as i32, (h * scale).round() as i32);
         let spot = place::monitor_place(&self.settings, &m.id);
         let (x, y) = place::place(m.work, size, &spot);
@@ -446,6 +450,14 @@ impl Flyout {
         Some(slide)
     }
 
+    /// The button came up without a message for us, for example on the lock screen.
+    fn let_go(&mut self) {
+        if self.drag.take().is_some() {
+            let _ = unsafe { ReleaseCapture() };
+        }
+        self.end_slide();
+    }
+
     /// The pointer is on the flyout: it stays until the pointer leaves.
     fn enter(&mut self) {
         if !self.hovered {
@@ -553,7 +565,12 @@ extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         WM_WAKE => with(Flyout::wake),
         WM_TIMER if w.0 == PROGRESS_TIMER => with(Flyout::render),
         WM_TIMER => with(Flyout::timer),
-        WM_MOUSEMOVE => with(|f| f.hover(l)),
+        WM_MOUSEMOVE => with(|f| {
+            if w.0 & MK_LBUTTON == 0 {
+                f.let_go();
+            }
+            f.hover(l);
+        }),
         WM_MOUSELEAVE => with(Flyout::leave),
         WM_LBUTTONDOWN => with(|f| f.press(l)),
         WM_LBUTTONUP => with(|f| f.release(l)),
@@ -563,10 +580,7 @@ extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             with(|f| f.apply(*settings));
         }
         // Something else took the mouse.
-        WM_CAPTURECHANGED => with(|f| {
-            f.drag = None;
-            f.end_slide();
-        }),
+        WM_CAPTURECHANGED => with(Flyout::let_go),
         WM_PREVIEW => with(|f| f.set_preview(w.0 == 1)),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => with(Flyout::restyle),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),

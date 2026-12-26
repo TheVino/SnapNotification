@@ -39,6 +39,11 @@ pub fn place(work: Rect, size: (i32, i32), p: &Place) -> (i32, i32) {
     )
 }
 
+/// The scale, or less when a flyout of `size` DIPs would not fit in the work area.
+pub fn fit(work: Rect, size: (f32, f32), scale: f32) -> f32 {
+    scale.min((work.r - work.l) as f32 / size.0).min((work.b - work.t) as f32 / size.1)
+}
+
 pub fn monitor_place(s: &Settings, monitor: &str) -> Place {
     s.positions.get(monitor).copied().unwrap_or(DEFAULT)
 }
@@ -75,6 +80,14 @@ mod tests {
                 assert!(x >= work.l && y >= work.t && x + SIZE.0 <= work.r && y + SIZE.1 <= work.b);
             }
         }
+    }
+
+    #[test]
+    fn a_flyout_too_large_for_the_monitor_shrinks_until_it_fits() {
+        let small = Rect { l: 100, t: 0, r: 1466, b: 720 };
+        assert_eq!(fit(small, (300.0, 450.0), 2.0), 1.6);
+        assert_eq!(fit(small, (1366.0, 80.0), 2.0), 1.0);
+        assert_eq!(fit(WORK, (300.0, 450.0), 2.0), 2.0);
     }
 
     #[test]

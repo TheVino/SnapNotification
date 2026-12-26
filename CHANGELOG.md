@@ -10,4 +10,7 @@ First release.
 - Position by dragging, saved for each monitor.
 - Portuguese (pt-BR) and English, in the app and in the installer.
 
-Known limits: games in exclusive fullscreen hide the flyout, and volume buttons on some Bluetooth headsets may also bring up the Windows popup.
+Known limits:
+
+- Games in exclusive fullscreen hide the flyout.
+- The Windows popup may also appear with volume buttons on some Bluetooth headsets, and while a program running as administrator has the focus.

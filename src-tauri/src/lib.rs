@@ -15,7 +15,8 @@ use settings::Settings;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use tauri::{
-    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
+    AppHandle, Emitter, LogicalSize, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    Wry,
     menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::PageLoadEvent,
@@ -113,7 +114,10 @@ fn open_settings(app: &AppHandle) {
                 .title("SnapNotification")
                 .inner_size(520.0, 760.0)
                 .min_inner_size(380.0, 400.0)
-                .center()
+                // In the corner: the flyout, usually bottom center, is the preview and must not
+                // cover it. Shrinks on small screens, so the title bar is always reachable.
+                .position(24.0, 24.0)
+                .prevent_overflow_with_margin(LogicalSize::new(48.0, 48.0))
                 .visible(false) // until drawn, or it flashes white
                 .on_page_load(|w, load| {
                     if load.event() == PageLoadEvent::Finished {
