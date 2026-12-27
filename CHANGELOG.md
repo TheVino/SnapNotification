@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.1
+
+- Holding mute, play/pause, next, previous or stop counts as one press. Holding a volume key still repeats.
+- The media keys recover by themselves if the Windows media service restarts or is late at logon.
+- Caps Lock and Num Lock show the flyout only when their state changes, for keys remapped by another program.
+- Minimizing the settings window hides the preview.
+- The preview's sample text follows the language at once.
+- The flyout moves at once when the resolution or the taskbar changes.
+- A warning appears if "Back to the default position" cannot be saved.
+- "Start with Windows" is always for the current user only, so the uninstaller can always remove it.
+
 ## 1.0.0
 
 First release.

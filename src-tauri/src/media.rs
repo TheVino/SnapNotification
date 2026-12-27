@@ -95,6 +95,10 @@ pub struct MediaState {
 
 pub enum Event {
     Ready(Manager),
+    /// The Windows service did not answer.
+    NoManager,
+    /// It stopped answering, or it is time to ask again.
+    Lost,
     SessionChanged,
     PropertiesChanged,
     PlaybackChanged,
@@ -119,7 +123,10 @@ impl Post {
 
 pub struct Media {
     post: Post,
-    manager: Option<Manager>,
+    /// With the token of its CurrentSessionChanged.
+    manager: Option<(Manager, i64)>,
+    /// Requests in a row that got no manager.
+    failures: u32,
     session: Option<(Session, [i64; 3])>,
     request: u32,
     state: MediaState,
@@ -128,15 +135,39 @@ pub struct Media {
 impl Media {
     /// `tid`: the thread that gets WM_MEDIA and calls `handle`.
     pub fn new(tid: u32) -> Self {
-        let post = Post(tid);
-        if let Ok(asked) = Manager::RequestAsync() {
-            let _ = asked.when(move |r| {
-                if let Ok(manager) = r {
-                    post.send(Event::Ready(manager));
-                }
-            });
+        let media = Media {
+            post: Post(tid),
+            manager: None,
+            failures: 0,
+            session: None,
+            request: 0,
+            state: MediaState::default(),
+        };
+        media.ask_manager();
+        media
+    }
+
+    fn ask_manager(&self) {
+        let post = self.post;
+        let asked = Manager::RequestAsync().and_then(|asked| {
+            asked.when(move |r| post.send(r.map_or(Event::NoManager, Event::Ready)))
+        });
+        if asked.is_err() {
+            post.send(Event::NoManager);
         }
-        Media { post, manager: None, session: None, request: 0, state: MediaState::default() }
+    }
+
+    /// Until there is a session again, the media keys belong to Windows.
+    fn lost(&mut self) {
+        self.forget_manager();
+        self.follow_session();
+        self.ask_manager();
+    }
+
+    fn forget_manager(&mut self) {
+        if let Some((old, changed)) = self.manager.take() {
+            let _ = old.RemoveCurrentSessionChanged(changed);
+        }
     }
 
     /// `message` is the lparam of a WM_MEDIA message, used once.
@@ -149,10 +180,23 @@ impl Media {
                     post.send(Event::SessionChanged);
                     Ok(())
                 });
-                let _ = manager.CurrentSessionChanged(&changed);
-                self.manager = Some(manager);
+                self.forget_manager();
+                let token = manager.CurrentSessionChanged(&changed).unwrap_or(0);
+                self.manager = Some((manager, token));
+                self.failures = 0;
                 self.follow_session();
             }
+            Event::Lost => self.lost(),
+            // Right after logon the service may not be up yet. Gives up after about a minute.
+            Event::NoManager if self.failures < 5 => {
+                self.failures += 1;
+                let (post, wait) = (self.post, Duration::from_secs(4 * self.failures as u64));
+                std::thread::spawn(move || {
+                    std::thread::sleep(wait);
+                    post.send(Event::Lost);
+                });
+            }
+            Event::NoManager => {}
             Event::SessionChanged => self.follow_session(),
             Event::PropertiesChanged => self.ask_properties(),
             Event::PlaybackChanged => {
@@ -184,7 +228,7 @@ impl Media {
         }
         self.state = MediaState::default();
         self.request += 1;
-        let session = self.manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+        let session = self.manager.as_ref().and_then(|(m, _)| m.GetCurrentSession().ok());
         HAS_SESSION.store(session.is_some(), SeqCst);
         if let Some(session) = session {
             let post = self.post;
@@ -248,13 +292,25 @@ impl Media {
     /// Starts the command and does not wait for the player.
     pub fn command(&self, action: Action) {
         let Some((session, _)) = &self.session else { return };
-        let _ = match action {
+        let post = self.post;
+        let asked = match action {
             Action::PlayPause => session.TryTogglePlayPauseAsync(),
             Action::Next => session.TrySkipNextAsync(),
             Action::Prev => session.TrySkipPreviousAsync(),
             Action::Stop => session.TryStopAsync(),
             _ => return,
         };
+        // A player that refuses answers "false". An error means that the service is gone.
+        let sent = asked.and_then(|asked| {
+            asked.when(move |r| {
+                if r.is_err() {
+                    post.send(Event::Lost);
+                }
+            })
+        });
+        if sent.is_err() {
+            post.send(Event::Lost);
+        }
     }
 
     pub fn seek(&self, to: Duration) {
@@ -415,6 +471,35 @@ mod tests {
         let c = decode(include_bytes!("../icons/icon.png")).unwrap();
         assert!(c.width > 0 && c.width <= 600 && c.height <= 600);
         assert_eq!(c.pixels.len(), (c.width * c.height * 4) as usize);
+    }
+
+    /// Talks to the real Windows service: `cargo test --lib asks_again -- --ignored`
+    #[test]
+    #[ignore]
+    fn asks_again_after_losing_the_service() {
+        use windows::Win32::{System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*};
+        let mut m = MSG::default();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE); // creates the queue
+        }
+        let mut media = Media::new(unsafe { GetCurrentThreadId() });
+        let mut until_ready = |media: &mut Media| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while media.manager.is_none() && Instant::now() < end {
+                while unsafe { PeekMessageW(&mut m, None, WM_MEDIA, WM_MEDIA, PM_REMOVE) }.as_bool()
+                {
+                    media.handle(m.lParam);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            media.manager.is_some()
+        };
+        assert!(until_ready(&mut media));
+        media.lost();
+        assert!(media.manager.is_none() && media.session.is_none());
+        assert!(!HAS_SESSION.load(SeqCst));
+        assert!(until_ready(&mut media));
     }
 
     #[test]

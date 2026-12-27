@@ -9,10 +9,12 @@ mod theme;
 #[cfg(feature = "latency-log")]
 mod trace;
 
+use auto_launch::{AutoLaunch, AutoLaunchBuilder, WindowsEnableMode};
 use labels::label;
 use serde::Serialize;
 use settings::Settings;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
@@ -21,12 +23,12 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::PageLoadEvent,
 };
-use tauri_plugin_autostart::ManagerExt;
 use windows::Win32::System::Threading::*;
 
 struct App {
     file: PathBuf,
     settings: Mutex<Settings>,
+    autostart: AutoLaunch,
     open: MenuItem<Wry>,
     pause: CheckMenuItem<Wry>,
     quit: MenuItem<Wry>,
@@ -48,10 +50,10 @@ struct PageState {
 }
 
 #[tauri::command]
-fn get_state(app: AppHandle, state: State<App>) -> PageState {
+fn get_state(state: State<App>) -> PageState {
     PageState {
         settings: state.settings().clone(),
-        autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        autostart: state.autostart.is_enabled().unwrap_or(false),
         paused: keys::paused(),
         themes: theme::THEMES,
     }
@@ -59,7 +61,7 @@ fn get_state(app: AppHandle, state: State<App>) -> PageState {
 
 /// The settings changed outside the page (tray, dragging), or not the way it asked.
 fn tell_page(app: &AppHandle) {
-    let _ = app.emit("state-changed", get_state(app.clone(), app.state()));
+    let _ = app.emit("state-changed", get_state(app.state()));
 }
 
 /// Applies at once. `save` is false while a slider is still moving. An error means not saved.
@@ -87,7 +89,7 @@ fn reset_positions(state: State<App>) -> Result<(), String> {
 
 #[tauri::command]
 fn set_autostart(app: AppHandle, on: bool) {
-    let auto = app.autolaunch();
+    let auto = &app.state::<App>().autostart;
     let _ = if on { auto.enable() } else { auto.disable() };
     tell_page(&app); // with the real state, in case Windows refused
 }
@@ -128,10 +130,17 @@ fn open_settings(app: &AppHandle) {
                 })
                 .build();
         if let Ok(w) = built {
-            w.on_window_event(|event| {
-                if let WindowEvent::Destroyed = event {
-                    flyout::set_preview(false);
+            let minimized = AtomicBool::new(false);
+            w.on_window_event(move |event| match event {
+                WindowEvent::Destroyed => flyout::set_preview(false),
+                // Windows reports a minimized window as an empty one.
+                WindowEvent::Resized(size) => {
+                    let now = size.width == 0;
+                    if minimized.swap(now, SeqCst) != now {
+                        flyout::set_preview(!now);
+                    }
                 }
+                _ => {}
             });
         }
     });
@@ -148,7 +157,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let menu = Menu::with_items(app, &[&open, &pause, &quit])?;
     #[cfg(any(debug_assertions, feature = "latency-log"))]
     menu.append(&MenuItem::with_id(app, "drop", "Debug: drop hook", true, None::<&str>)?)?;
-    app.manage(App { file, settings: Mutex::new(settings), open, pause, quit });
+    let autostart = AutoLaunchBuilder::new()
+        .set_app_name(&app.package_info().name)
+        .set_app_path(&std::env::current_exe()?.to_string_lossy())
+        // Never for the whole PC, not even as administrator: the uninstaller could not undo it.
+        .set_windows_enable_mode(WindowsEnableMode::CurrentUser)
+        .build()?;
+    app.manage(App { file, settings: Mutex::new(settings), autostart, open, pause, quit });
 
     let handle = app.handle().clone();
     let moved = move |monitor, place| {
@@ -199,7 +214,6 @@ pub fn run() {
     tauri::Builder::default()
         // Must be the first plugin.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| open_settings(app)))
-        .plugin(tauri_plugin_autostart::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_state,
             set_settings,

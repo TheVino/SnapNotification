@@ -98,7 +98,7 @@ it('app switches and position reset have their own actions', () => {
   get<HTMLButtonElement>('reset').click()
   expect(actions.autostart).toHaveBeenCalledWith(true)
   expect(actions.paused).toHaveBeenCalledWith(true)
-  expect(actions.resetPosition).toHaveBeenCalledOnce()
+  expect(actions.resetPosition).toHaveBeenCalledExactlyOnceWith('pt')
   expect(actions.set).not.toHaveBeenCalled()
 })
 

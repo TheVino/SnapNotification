@@ -11,7 +11,7 @@ use crate::audio::VolumeState;
 use crate::keys;
 use crate::labels::label;
 use crate::media::{MediaState, Timeline};
-use crate::settings::{Place, Settings};
+use crate::settings::{Lang, Place, Settings};
 use crate::theme::{self, Theme};
 use draw::{Fonts, Gpu, View};
 use layout::{Area, Target};
@@ -149,6 +149,20 @@ fn theme_for(settings: &Settings) -> Theme {
     // The accent shade must suit the theme's own background, not the Windows one.
     let dark_theme = Theme::from_settings(settings, dark, [0; 3]).dark;
     Theme::from_settings(settings, dark, theme::windows_accent(dark_theme))
+}
+
+/// What the preview shows when nothing is playing.
+fn sample(lang: Lang) -> MediaState {
+    let duration = Duration::from_secs(225);
+    MediaState {
+        timeline: Some(Timeline { position: duration / 3, duration, read_at: Instant::now() }),
+        title: label(lang, "sample_title").into(),
+        artist: label(lang, "sample_artist").into(),
+        can_prev: true,
+        can_next: true,
+        can_seek: true,
+        ..Default::default()
+    }
 }
 
 impl Flyout {
@@ -338,17 +352,7 @@ impl Flyout {
 
     fn set_preview(&mut self, on: bool) {
         if on {
-            let duration = Duration::from_secs(225);
-            let timeline = Timeline { position: duration / 3, duration, read_at: Instant::now() };
-            self.preview = Some(MediaState {
-                timeline: Some(timeline),
-                title: label(self.settings.lang, "sample_title").into(),
-                artist: label(self.settings.lang, "sample_artist").into(),
-                can_prev: true,
-                can_next: true,
-                can_seek: true,
-                ..Default::default()
-            });
+            self.preview = Some(sample(self.settings.lang));
             self.current = Some(Show::Volume(self.volume));
             self.monitor = monitor();
             self.render();
@@ -513,7 +517,17 @@ impl Flyout {
 
     fn apply(&mut self, settings: Settings) {
         self.settings = settings;
+        if self.preview.is_some() {
+            self.preview = Some(sample(self.settings.lang));
+        }
         self.restyle();
+    }
+
+    /// Resolution, taskbar or number of monitors: stay on the same one, inside what is left of it.
+    fn screen_changed(&mut self) {
+        let handle = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        self.monitor = monitor_info(handle);
+        self.render();
     }
 
     /// After a change of settings, or of the Windows colors.
@@ -582,6 +596,8 @@ extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         // Something else took the mouse.
         WM_CAPTURECHANGED => with(Flyout::let_go),
         WM_PREVIEW => with(|f| f.set_preview(w.0 == 1)),
+        WM_DISPLAYCHANGE => with(Flyout::screen_changed),
+        WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA.0 as usize => with(Flyout::screen_changed),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => with(Flyout::restyle),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // Windows draws acrylic only behind active windows, and this one never is.
@@ -690,6 +706,13 @@ pub fn apply(settings: Settings) {
 mod tests {
     use super::*;
     use crate::audio::VolumeState;
+
+    #[test]
+    fn the_sample_speaks_the_chosen_language() {
+        assert_eq!(sample(Lang::Pt).title, "Nome da música");
+        assert_eq!(sample(Lang::En).title, "Track title");
+        assert_eq!(sample(Lang::En).artist, "Artist");
+    }
 
     /// Not a check, a way to look: `SNAP=<settings json> cargo test --lib look -- --ignored`
     #[test]

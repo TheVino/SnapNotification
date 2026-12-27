@@ -39,7 +39,8 @@ export interface Actions {
   set(settings: Settings, save: boolean): void
   autostart(on: boolean): void
   paused(on: boolean): void
-  resetPosition(): void
+  /** `lang`: for the message when it cannot be saved. */
+  resetPosition(lang: Lang): void
 }
 
 type Flag = 'show_volume' | 'show_media' | 'show_locks' | 'unlocked'
@@ -170,7 +171,7 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
   const marks = el('datalist', { id: 'glass-corners' }, ...GLASS_CORNERS.map((v) => el('option', { value: String(v) })))
 
   const reset = el('button', { type: 'button', name: 'reset' }, text('reset'))
-  reset.addEventListener('click', () => actions.resetPosition())
+  reset.addEventListener('click', () => actions.resetPosition(settings.lang))
 
   const byId = (id: string): Theme => state.themes.find((c) => c.id === id)!
   root.replaceChildren(

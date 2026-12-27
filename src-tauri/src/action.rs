@@ -1,7 +1,7 @@
 //! Carries out what the keys ask for. Owns the audio objects.
 use crate::audio::Audio;
 use crate::flyout::{self, Show};
-use crate::keys::{Action, WM_ACTION};
+use crate::keys::{Action, WM_ACTION, WM_LOCKS_UNKNOWN};
 use crate::media::{Media, WM_MEDIA};
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc;
@@ -19,6 +19,14 @@ const WM_SEEK: u32 = WM_APP + 14; // wparam: milliseconds into the track
 
 static TID: AtomicU32 = AtomicU32::new(0);
 
+/// Another program may turn a lock key into something else: then its state stays the same.
+/// `last` is None while unknown.
+// ponytail: misses toggles made while an administrator's program has the focus, so the next one
+// may show nothing; read the state on key-down too if that ever bothers someone.
+fn changed(last: &mut Option<bool>, now: bool) -> bool {
+    last.replace(now) != Some(now)
+}
+
 fn run(ready: mpsc::Sender<u32>) {
     let mut m = MSG::default();
     unsafe {
@@ -32,6 +40,7 @@ fn run(ready: mpsc::Sender<u32>) {
     if let Some(v) = audio.as_ref().and_then(Audio::state) {
         flyout::show(Show::VolumeInfo(v));
     }
+    let mut locks = [None; 2]; // Caps Lock, Num Lock
     let _ = ready.send(tid);
     while unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
         let volume = match m.message {
@@ -45,7 +54,9 @@ fn run(ready: mpsc::Sender<u32>) {
                         let caps = action == Action::CapsLock;
                         let key = if caps { VK_CAPITAL } else { VK_NUMLOCK };
                         let on = unsafe { GetKeyState(key.0 as i32) } & 1 != 0;
-                        flyout::show(Show::Lock { caps, on });
+                        if changed(&mut locks[!caps as usize], on) {
+                            flyout::show(Show::Lock { caps, on });
+                        }
                         None
                     }
                     Action::PlayPause | Action::Next | Action::Prev | Action::Stop => {
@@ -54,6 +65,10 @@ fn run(ready: mpsc::Sender<u32>) {
                         None
                     }
                 }
+            }
+            WM_LOCKS_UNKNOWN => {
+                locks = [None; 2];
+                None
             }
             WM_SET_VOLUME => audio.as_mut().and_then(|a| a.set(m.wParam.0 as u8)),
             WM_SEEK => {
@@ -108,4 +123,17 @@ pub fn set_volume(percent: u8) {
 
 pub fn seek(to: Duration) {
     post(WM_SEEK, to.as_millis() as usize);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed;
+
+    #[test]
+    fn a_lock_key_that_changed_nothing_is_not_news() {
+        let mut last = None;
+        assert!(changed(&mut last, true)); // nothing known yet
+        assert!(!changed(&mut last, true));
+        assert!(changed(&mut last, false));
+    }
 }

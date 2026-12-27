@@ -52,6 +52,7 @@ pub struct Decision {
     pub action: Option<Action>,
 }
 
+/// `down_was_swallowed`: on key-down, that the key is being held and this is Windows repeating it.
 pub fn decide(vk: u16, down: bool, down_was_swallowed: bool, flags: Flags) -> Decision {
     let (action, available) = match VIRTUAL_KEY(vk) {
         VK_VOLUME_UP => (Action::VolumeUp, flags.audio),
@@ -69,12 +70,22 @@ pub fn decide(vk: u16, down: bool, down_was_swallowed: bool, flags: Flags) -> De
         }
         _ => return Decision { swallow: false, action: None },
     };
-    if down {
+    if down && down_was_swallowed && !matches!(action, Action::VolumeUp | Action::VolumeDown) {
+        // Holding mute must not toggle it again and again, nor holding next skip many tracks.
+        Decision { swallow: true, action: None }
+    } else if down {
+        let available = available || down_was_swallowed;
         Decision { swallow: available, action: available.then_some(action) }
     } else {
         // Windows must see both halves of a key press or neither.
         Decision { swallow: down_was_swallowed, action: None }
     }
+}
+
+/// Windows repeats a held key at most one second after the event before it. Later than that, the
+/// release was lost (for example on the lock screen) and this is a new press.
+fn repeats(time: u32, last_hook_time: u32) -> bool {
+    time.wrapping_sub(last_hook_time) < 1100
 }
 
 /// Raw input reports a key only after the hook has seen it, and never one the hook swallowed.
@@ -86,6 +97,8 @@ pub fn hook_lost(raw_time: u32, last_hook_time: u32) -> bool {
 /// To the action thread. wparam: action in the low 8 bits, ms from key event to hook in the high 32.
 /// lparam: QPC at hook entry.
 pub const WM_ACTION: u32 = WM_APP + 1;
+/// To the action thread: lock keys may have changed while the hook was away.
+pub const WM_LOCKS_UNKNOWN: u32 = WM_APP + 4;
 const WM_PAUSE: u32 = WM_APP + 2;
 #[cfg(any(debug_assertions, feature = "latency-log"))]
 const WM_DROP: u32 = WM_APP + 3;
@@ -119,10 +132,12 @@ extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let entered = qpc();
         // SAFETY: for HC_ACTION, Windows passes a valid KBDLLHOOKSTRUCT.
         let key = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
-        LAST_HOOK_TIME.store(key.time, SeqCst);
+        let last = LAST_HOOK_TIME.swap(key.time, SeqCst);
         let (vk, down) = (key.vkCode as u16, !key.flags.contains(LLKHF_UP));
         let flags = Flags { audio: HAS_AUDIO.load(SeqCst), session: HAS_SESSION.load(SeqCst) };
-        let d = decide(vk, down, SWALLOWED.load(SeqCst) & bit(vk) != 0, flags);
+        let was_swallowed =
+            SWALLOWED.load(SeqCst) & bit(vk) != 0 && (!down || repeats(key.time, last));
+        let d = decide(vk, down, was_swallowed, flags);
         if down && d.swallow {
             SWALLOWED.fetch_or(bit(vk), SeqCst);
         } else {
@@ -164,6 +179,8 @@ impl Hook {
         SWALLOWED.store(0, SeqCst);
         unsafe {
             LAST_HOOK_TIME.store(GetTickCount(), SeqCst);
+            let action_tid = ACTION_TID.load(SeqCst);
+            let _ = PostThreadMessageW(action_tid, WM_LOCKS_UNKNOWN, WPARAM(0), LPARAM(0));
             let module = GetModuleHandleW(None).ok().map(HINSTANCE::from);
             self.handle = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0).ok();
         }
@@ -325,6 +342,25 @@ mod tests {
                 Decision { swallow: false, action: Some(action) }
             );
         }
+    }
+
+    #[test]
+    fn a_held_key_repeats_only_the_volume() {
+        for (vk, action) in VOLUME.iter().chain(&MEDIA) {
+            let steps = matches!(action, Action::VolumeUp | Action::VolumeDown);
+            for flags in [ALL, Flags { audio: true, session: false }] {
+                let held = decide(vk.0, true, true, flags);
+                let expected = steps.then_some(*action);
+                assert_eq!(held, Decision { swallow: true, action: expected }, "{action:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_long_after_a_lost_release_is_a_new_one() {
+        assert!(repeats(1500, 1000)); // the longest delay before Windows repeats is one second
+        assert!(!repeats(9000, 1000));
+        assert!(repeats(10, 4_294_967_290)); // the tick count wrapped
     }
 
     #[test]
