@@ -1,7 +1,7 @@
 # SnapNotification 1.1: taskbar widget, visualizer, next track and volume mixer
 
 Date: 2026-12-28
-Status: waiting for the owner's approval
+Status: approved by the owner on 2026-12-28
 Builds on: `2026-12-26-snapnotification-design.md`. Everything there still holds unless this document changes it.
 
 ## Intent
