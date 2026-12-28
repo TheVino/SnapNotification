@@ -31,6 +31,11 @@ impl Area {
     pub fn fraction(&self, x: i32, scale: f32) -> f32 {
         ((x as f32 / scale - self.x) / self.w).clamp(0.0, 1.0)
     }
+
+    /// The same from the top down.
+    pub fn fraction_down(&self, y: i32, scale: f32) -> f32 {
+        ((y as f32 / scale - self.y) / self.h).clamp(0.0, 1.0)
+    }
 }
 
 pub fn area(a: Area) -> D2D_RECT_F {

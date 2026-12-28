@@ -199,7 +199,11 @@ impl Painter<'_> {
             let whole = layout::MIXER_ROWS as f32 * layout::APP_ROW;
             let y = top + layout::MIXER_TOP + whole * m.first as f32 / count;
             let h = whole * layout::MIXER_ROWS as f32 / count;
-            self.round(rect(w - 7.0, y, 3.0, h), 1.5, t.track)?;
+            let (thick, c) = match over {
+                Some(Target::Scroll) => (6.0, t.text_dim),
+                _ => (3.0, t.track),
+            };
+            self.round(rect(w - 5.5 - thick / 2.0, y, thick, h), thick / 2.0, c)?;
         }
         Ok(())
     }

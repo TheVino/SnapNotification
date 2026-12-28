@@ -18,6 +18,8 @@ pub enum Target {
     /// By place in the whole list, not among the visible rows.
     AppVolume(usize),
     AppMute(usize),
+    /// Beside a list with more programs than fit.
+    Scroll,
 }
 
 pub struct MediaLayout {
@@ -81,6 +83,8 @@ pub fn mixer_height(count: usize) -> f32 {
 
 /// What can be clicked in the list. `top`: of the list; `first`: the first visible program.
 pub fn mixer(top: f32, width: f32, count: usize, first: usize) -> Vec<(Target, Area)> {
+    let h = MIXER_ROWS as f32 * APP_ROW;
+    let mark = Area { x: width - PAD, y: top + MIXER_TOP, w: PAD, h };
     let rows = (first..count).take(MIXER_ROWS).enumerate();
     rows.flat_map(|(row, n)| {
         let y = top + MIXER_TOP + row as f32 * APP_ROW;
@@ -88,12 +92,19 @@ pub fn mixer(top: f32, width: f32, count: usize, first: usize) -> Vec<(Target, A
         let bar = Area { x: 144.0, y: y + 8.0, w: width - 144.0 - PAD - 40.0, h: 24.0 };
         [(Target::AppMute(n), icon), (Target::AppVolume(n), bar)]
     })
+    .chain((count > MIXER_ROWS).then_some((Target::Scroll, mark)))
     .collect()
 }
 
 /// The first visible program after moving by `lines`. The last page is always full.
 pub fn scroll(first: usize, count: usize, lines: i32) -> usize {
     first.saturating_add_signed(lines as isize).min(count.saturating_sub(MIXER_ROWS))
+}
+
+/// The first visible program when the pointer is this far down the scroll mark, from 0 to 1.
+pub fn scroll_to(fraction: f32, count: usize) -> usize {
+    let at = (fraction * count as f32) as usize;
+    scroll(at.saturating_sub(MIXER_ROWS / 2), count, 0)
 }
 
 /// The bar between the two times.
@@ -155,6 +166,17 @@ mod tests {
         assert_eq!(scroll(0, 9, -3), 0);
         assert_eq!(scroll(2, 9, 5), 3); // the last page is full
         assert_eq!(scroll(3, 4, 0), 0); // programs closed meanwhile
+    }
+
+    #[test]
+    fn a_long_list_moves_without_a_wheel() {
+        let mark = |count| mixer(48.0, 280.0, count, 0).into_iter().find(|t| t.0 == Target::Scroll);
+        assert!(mark(6).is_none());
+        let area = mark(9).unwrap().1;
+        assert_eq!((area.y, area.h), (48.0 + MIXER_TOP, 6.0 * APP_ROW));
+        assert_eq!([0.0, 0.5, 1.0].map(|f| scroll_to(f, 9)), [0, 1, 3]);
+        assert_eq!([0.0, 0.5, 1.0].map(|f| scroll_to(f, 20)), [0, 7, 14]);
+        assert_eq!(scroll_to(1.0, 4), 0); // programs closed meanwhile
     }
 
     #[test]

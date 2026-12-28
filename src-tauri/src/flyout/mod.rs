@@ -93,6 +93,9 @@ struct Flyout {
     ticked: Instant,
     hovered: bool,
     media: Option<MediaState>,
+    /// Came while a bar was being dragged. It could change the width of the flyout, and the bar
+    /// would move away from under the pointer.
+    waiting_media: Option<Option<MediaState>>,
     /// Last volume seen, for the preview.
     volume: VolumeState,
     /// While the settings window is open the flyout stays on screen, with sample media if needed.
@@ -197,9 +200,45 @@ fn wanted(show: &Show, s: &Settings, paused: bool, has_media: bool) -> bool {
 }
 
 impl Flyout {
+    fn new(hwnd: HWND, settings: Settings, moved: Moved) -> Result<Self> {
+        Ok(Flyout {
+            hwnd,
+            theme: theme_for(&settings),
+            settings,
+            fonts: Fonts::new()?,
+            gpu: None,
+            // The first drawing is the slowest one, so do it now, hidden.
+            current: Some(Show::Volume(Default::default())),
+            alpha: 0.0,
+            target: 0.0,
+            ticked: Instant::now(),
+            hovered: false,
+            media: None,
+            waiting_media: None,
+            volume: VolumeState { percent: 50, muted: false },
+            preview: None,
+            over: None,
+            pressed: None,
+            slide: None,
+            slide_length: None,
+            drag: None,
+            mixer: None,
+            moved,
+            scale: 1.0,
+            monitor: monitor(),
+            pointer: POINT::default(),
+        })
+    }
+
     fn wake(&mut self) {
         let mut shows = slot().take();
         let mut news = false;
+        // The progress bar is not held: another track ends its dragging, below.
+        let hold = self.slide.is_some_and(|s| s.0 != Target::Progress);
+        if !hold && let Some(media) = self.waiting_media.take() {
+            self.media = media;
+            news = true;
+        }
         shows.retain_mut(|s| {
             if let Show::Volume(v) | Show::VolumeInfo(v) = s {
                 self.volume = *v;
@@ -213,6 +252,10 @@ impl Flyout {
                 return false;
             }
             let Show::MediaInfo(info) = s else { return true };
+            if hold {
+                self.waiting_media = Some(info.take());
+                return false;
+            }
             self.media = info.take();
             // Another track or none: what is being dragged is no longer there.
             let length = self.media.as_ref().and_then(|m| m.timeline).map(|t| t.duration);
@@ -249,6 +292,12 @@ impl Flyout {
             }
             if !matches!(self.current, Some(Show::Volume(_))) {
                 self.collapse(); // the list belongs to the volume row
+            }
+            if let Some((bar, ..)) = self.slide
+                && let Some(view) = self.view()
+                && !view.targets(self.theme.layout).iter().any(|t| t.0 == bar)
+            {
+                self.end_slide(); // that bar is no longer on screen
             }
             if !self.hovered {
                 // It may land under a resting pointer.
@@ -410,8 +459,10 @@ impl Flyout {
         self.enter(); // it may have appeared under a resting pointer
         self.pressed = None;
         let target = self.target_at(l);
-        if let Some((bar @ (Target::Volume | Target::Progress | Target::AppVolume(_)), place)) =
-            target
+        if let Some((
+            bar @ (Target::Volume | Target::Progress | Target::AppVolume(_) | Target::Scroll),
+            place,
+        )) = target
         {
             unsafe { SetCapture(self.hwnd) };
             self.slide_length = self.media.as_ref().and_then(|m| m.timeline).map(|t| t.duration);
@@ -479,11 +530,24 @@ impl Flyout {
     /// The volume follows the pointer. A track moves only when the button is let go.
     fn slide_to(&mut self, l: LPARAM) {
         let Some((bar, place, old)) = self.slide else { return };
-        let new = place.fraction(point(l).0, self.scale);
+        let (x, y) = point(l);
+        let new = match bar {
+            Target::Scroll => place.fraction_down(y, self.scale),
+            _ => place.fraction(x, self.scale),
+        };
         self.slide = Some((bar, place, new));
         let percent_moved = percent(new) != percent(old) || old < 0.0;
         match bar {
             Target::Progress => self.render(),
+            Target::Scroll => {
+                if let Some(m) = &mut self.mixer {
+                    let first = layout::scroll_to(new, m.apps.as_ref().map_or(0, Vec::len));
+                    if first != m.first {
+                        m.first = first;
+                        self.render();
+                    }
+                }
+            }
             Target::AppVolume(n) if percent_moved => {
                 let apps = self.mixer.as_mut().and_then(|m| m.apps.as_mut());
                 if let Some(app) = apps.and_then(|a| a.get_mut(n)) {
@@ -506,6 +570,9 @@ impl Flyout {
         let _ = unsafe { ReleaseCapture() };
         if let Some(apps) = self.mixer.as_mut().and_then(|m| m.waiting.take()) {
             self.take_apps(apps);
+        }
+        if self.waiting_media.is_some() {
+            let _ = unsafe { PostMessageW(Some(self.hwnd), WM_WAKE, WPARAM(0), LPARAM(0)) };
         }
         self.hovered = false;
         self.enter();
@@ -592,7 +659,7 @@ impl Flyout {
     fn collapse(&mut self) {
         if self.mixer.take().is_some() {
             mixer::close();
-            if matches!(self.slide, Some((Target::AppVolume(_), ..))) {
+            if matches!(self.slide, Some((Target::AppVolume(_) | Target::Scroll, ..))) {
                 self.slide = None;
                 let _ = unsafe { ReleaseCapture() };
             }
@@ -764,32 +831,7 @@ fn run(settings: Settings, moved: Moved, ready: mpsc::Sender<()>) -> Result<()> 
             | WS_EX_NOREDIRECTIONBITMAP;
         let hwnd =
             CreateWindowExW(ex, class, None, WS_POPUP, 0, 0, 1, 1, None, None, Some(module), None)?;
-        let mut flyout = Flyout {
-            hwnd,
-            theme: theme_for(&settings),
-            settings,
-            fonts: Fonts::new()?,
-            gpu: None,
-            // The first drawing is the slowest one, so do it now, hidden.
-            current: Some(Show::Volume(Default::default())),
-            alpha: 0.0,
-            target: 0.0,
-            ticked: Instant::now(),
-            hovered: false,
-            media: None,
-            volume: VolumeState { percent: 50, muted: false },
-            preview: None,
-            over: None,
-            pressed: None,
-            slide: None,
-            slide_length: None,
-            drag: None,
-            mixer: None,
-            moved,
-            scale: 1.0,
-            monitor: monitor(),
-            pointer: POINT::default(),
-        };
+        let mut flyout = Flyout::new(hwnd, settings, moved)?;
         flyout.restyle();
         flyout.current = None;
         FLYOUT.set(Some(flyout));
@@ -859,6 +901,48 @@ mod tests {
         assert!(!wanted(&Show::NextTrack, &on, true, true));
         assert!(!wanted(&Show::NextTrack, &on, false, false));
         assert!(!wanted(&Show::NextTrack, &Settings::default(), false, true));
+    }
+
+    /// In a window that can never be on screen. The slot belongs to all tests, so only one uses it.
+    #[test]
+    fn a_dragged_volume_bar_stays_where_it_is() {
+        let none = Some(HWND_MESSAGE);
+        let name = w!("STATIC");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                name,
+                None,
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                none,
+                None,
+                None,
+                None,
+            )
+        };
+        let mut f = Flyout::new(hwnd.unwrap(), Settings::default(), Box::new(|_, _| {})).unwrap();
+        f.current = Some(Show::Volume(Default::default()));
+        let bar = |f: &Flyout| {
+            let all = f.view().unwrap().targets(f.theme.layout);
+            all.into_iter().find(|t| t.0 == Target::Volume)
+        };
+        let before = bar(&f).unwrap();
+        f.slide = Some((before.0, before.1, 0.5));
+        show(Show::MediaInfo(Some(sample(Lang::Pt)))); // a player opens: the flyout would get wider
+        f.wake();
+        assert_eq!(bar(&f), Some(before));
+        assert!(f.end_slide().is_some());
+        f.wake();
+        assert_ne!(bar(&f), Some(before));
+
+        f.slide = Some((before.0, before.1, 0.5));
+        show(Show::Lock { caps: true, on: true });
+        f.wake();
+        assert!(f.slide.is_none()); // no bar any more
     }
 
     #[test]
