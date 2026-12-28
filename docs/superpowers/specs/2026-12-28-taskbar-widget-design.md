@@ -52,7 +52,7 @@ Branch `spike-taskbar`, local and throwaway.
 5. Visualizer: 30 frames per second, slowest frame 2.1 ms, about 9 ms to start listening to the sound.
 6. Keys with the prototype running: only 5 presses recorded, 1.4 ms at worst to the volume and 5.8 ms to the first frame. Too few to conclude anything.
 7. Private working set 26.6 MB, against 15.5 MB in v1.
-8. Not confirmed yet: a click opening the flyout, the taskbar staying up with the pointer on the widget, and how it feels in a game.
+8. The owner ran every step of the test list on the second prototype and reported that all of them worked: the click opens the flyout, the taskbar stays up with the pointer on the widget, the bars stop with the music, and no delay in the keys, in a game included.
 
 ## Design
 
@@ -125,7 +125,7 @@ The picture is drawn with HTML and CSS, so it follows language and light or dark
 - Unit: next-track decision, placement (beside the button, at the left, no room), frequency bands, new settings read from a v1 file.
 - Unit, mixer: sessions grouped by program, rows and click areas inside the flyout and apart.
 - Vitest: new settings, help shown only when it applies, both languages complete.
-- With the owner: the items in finding 8, every new option, Explorer restart, no visible change with everything off.
+- With the owner: the prototype's test list again, every new option, Explorer restart, no visible change with everything off.
 
 ### Before release
 
