@@ -1,25 +1,11 @@
 //! Where things are in the media flyout, in DIPs. Drawing and clicks share these areas.
+pub use crate::canvas::Area;
 use crate::keys::Action;
 use crate::settings::Layout;
 use std::time::Duration;
 
 pub const PAD: f32 = 16.0;
 pub const ROW: f32 = 48.0;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Area {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-impl Area {
-    /// How far along the area `x` is, from 0 to 1. `x` in pixels from the left of the flyout.
-    pub fn fraction(&self, x: i32, scale: f32) -> f32 {
-        ((x as f32 / scale - self.x) / self.w).clamp(0.0, 1.0)
-    }
-}
 
 /// What the mouse can use.
 #[derive(Clone, Copy, Debug, PartialEq)]

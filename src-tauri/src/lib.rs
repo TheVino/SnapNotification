@@ -1,5 +1,6 @@
 mod action;
 mod audio;
+mod canvas;
 mod flyout;
 mod keys;
 mod labels;

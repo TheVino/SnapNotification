@@ -8,12 +8,13 @@ pub use slot::Show;
 
 use crate::action;
 use crate::audio::VolumeState;
+use crate::canvas::{Fonts, Gpu};
 use crate::keys;
 use crate::labels::label;
 use crate::media::{MediaState, Timeline};
 use crate::settings::{Lang, Place, Settings};
 use crate::theme::{self, Theme};
-use draw::{Fonts, Gpu, View};
+use draw::View;
 use layout::{Area, Target};
 use place::Rect;
 use slot::Slot;
@@ -271,7 +272,8 @@ impl Flyout {
                 gpu = Gpu::new(self.hwnd, pixels).ok();
             }
             let Some(g) = &mut gpu else { return };
-            if g.draw(pixels, scale, &self.fonts, &self.theme, self.settings.lang, &view).is_ok() {
+            let (fonts, theme, lang) = (&self.fonts, &self.theme, self.settings.lang);
+            if draw::draw(g, pixels, scale, fonts, theme, lang, &view).is_ok() {
                 break;
             }
             gpu = None; // device lost: build it again, once
