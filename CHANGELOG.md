@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- New: volume mixer. The arrow beside the volume shows each program that uses sound, with its own volume and mute.
+- New: media in the taskbar, with an optional sound visualizer. Off by default, under "Taskbar" in the settings. It sits beside the Windows weather button, and the settings show how to turn that button off.
+- New: the flyout can appear when the next track starts by itself. Off by default.
+
 ## 1.0.1
 
 - Holding mute, play/pause, next, previous or stop counts as one press. Holding a volume key still repeats.

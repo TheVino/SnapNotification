@@ -1,6 +1,6 @@
 [package]
 name = "snapnotification"
-version = "1.0.1"
+version = "1.1.0"
 description = "Windows volume, media and lock-key flyout"
 authors = ["TheVino"]
 license = "MIT"
