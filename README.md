@@ -46,7 +46,7 @@ Windows shows this blue screen for programs that have no paid code-signing certi
 
 The app reads volume, media and lock keys through a Windows keyboard hook. It also listens to raw keyboard input, only to notice when Windows has removed that hook. Both see every key, so it is fair to ask what the app does with the others: it passes them on and never stores or sends them. The code is in [src-tauri/src/keys.rs](src-tauri/src/keys.rs).
 
-The sound visualizer, off by default, listens to what the PC is playing (not to the microphone) to draw its bars. It does so only while the bars are moving, keeps about 40 thousandths of a second in memory, and never stores or sends any of it. The code is in [src-tauri/src/taskbar/sound.rs](src-tauri/src/taskbar/sound.rs).
+The sound visualizer, off by default, listens to what the PC is playing (not to the microphone) to draw its bars. It does so only while a player is playing and the taskbar is on screen, keeps about 40 thousandths of a second in memory, and never stores or sends any of it. The code is in [src-tauri/src/taskbar/sound.rs](src-tauri/src/taskbar/sound.rs).
 
 The release files are built by GitHub's servers from this repository, not on the author's PC. You can check this yourself:
 

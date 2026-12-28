@@ -2,7 +2,7 @@
 //! program's window shares that program's input queue, and nothing else may wait for Explorer.
 mod draw;
 mod room;
-mod sound;
+pub mod sound;
 
 use crate::canvas::{Fonts, Gpu};
 use crate::flyout::{self, Show};
@@ -39,6 +39,9 @@ const FRAME_TIMER: usize = 1;
 const FRAME_MS: u32 = 30;
 /// While something covers the taskbar: only to notice when it is gone.
 const COVERED_MS: u32 = 1000;
+const SETTLED_TIMER: usize = 2;
+/// After a change of settings Explorer still moves its buttons for a moment.
+const SETTLED_MS: u32 = 2000;
 /// DIPs between the widget and what is beside it.
 const GAP: f32 = 8.0;
 
@@ -429,6 +432,7 @@ impl Widget {
                 dwHoverTime: 0,
             };
             let _ = unsafe { TrackMouseEvent(&mut track) };
+            ask_room(); // on a taskbar that never hides, little else asks
         }
         self.render();
     }
@@ -497,9 +501,18 @@ extern "system" fn widget_proc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     LRESULT(0)
 }
 
+/// The drawing first, then its window. That one is already gone if Explorer ended.
+fn detach() {
+    let hwnd = WIDGET.with_borrow(|w| w.as_ref().map(|w| w.hwnd));
+    WIDGET.set(None);
+    if let Some(hwnd) = hwnd {
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+}
+
 /// Into the current taskbar. Without one, Explorer says when it is back.
 fn attach() {
-    WIDGET.set(None);
+    detach();
     if let Ok(widget) = Widget::new() {
         WIDGET.set(Some(widget));
         with(Widget::news);
@@ -514,6 +527,11 @@ extern "system" fn host_proc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         WM_DEVICE => with(Widget::device_changed),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_DISPLAYCHANGE => {
             with(Widget::news);
+            ask_room();
+            unsafe { SetTimer(Some(hwnd), SETTLED_TIMER, SETTLED_MS, None) };
+        }
+        WM_TIMER => {
+            let _ = unsafe { KillTimer(Some(hwnd), SETTLED_TIMER) };
             ask_room();
         }
         _ if m == CREATED.with(|c| *c) => attach(),
@@ -568,11 +586,7 @@ fn run(turn: u32) -> Result<()> {
         while TURN.load(SeqCst) == turn && GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
         }
-        let hwnd = WIDGET.with_borrow(|w| w.as_ref().map(|w| w.hwnd));
-        WIDGET.set(None); // the drawing first, then its window
-        if let Some(hwnd) = hwnd {
-            let _ = DestroyWindow(hwnd);
-        }
+        detach();
         DestroyWindow(host)
     }
 }
@@ -595,6 +609,48 @@ mod tests {
             }
         }
         found
+    }
+
+    /// These two send messages only to their own windows, but in the real taskbar.
+    #[test]
+    #[ignore]
+    fn a_second_taskbar_message_leaves_one_widget() {
+        apply(&Settings { taskbar_media: true, ..Settings::default() });
+        thread::sleep(Duration::from_secs(1));
+        post(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
+        thread::sleep(Duration::from_secs(1));
+        let found = widgets();
+        apply(&Settings::default());
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!((found, widgets()), (1, 0));
+    }
+
+    #[test]
+    #[ignore]
+    fn the_pointer_on_the_widget_checks_the_place_again() {
+        apply(&Settings { taskbar_media: true, ..Settings::default() });
+        thread::sleep(Duration::from_secs(1));
+        let right = shared().room;
+        shared().room = Some(Room { widgets: None, start: 5000 }); // out of date
+        unsafe {
+            let tray = FindWindowW(w!("Shell_TrayWnd"), None).unwrap();
+            let mut hwnd = None;
+            while let Ok(next) =
+                FindWindowExW(Some(tray), hwnd, w!("SnapNotificationTaskbar"), None)
+            {
+                let mut pid = 0;
+                GetWindowThreadProcessId(next, Some(&mut pid));
+                hwnd = Some(next);
+                if pid == GetCurrentProcessId() {
+                    let _ = PostMessageW(hwnd, WM_MOUSEMOVE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+        thread::sleep(Duration::from_secs(1));
+        let now = shared().room;
+        apply(&Settings::default());
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(now, right);
     }
 
     /// Needs a real taskbar: `cargo test --lib turning -- --ignored`

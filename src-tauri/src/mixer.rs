@@ -203,6 +203,9 @@ fn sessions() -> Result<Vec<(String, ISimpleAudioVolume)>> {
                 SYSTEM.into()
             } else {
                 let pid = session.GetProcessId()?;
+                if pid == GetCurrentProcessId() {
+                    return Ok(None); // our visualizer only listens
+                }
                 path(pid).unwrap_or_else(|_| format!("PID {pid}"))
             };
             Ok(Some((id, session.cast()?)))
@@ -225,6 +228,13 @@ fn path(pid: u32) -> Result<String> {
     }
 }
 
+/// UTF-16 at a byte offset, up to its first zero, never past the end of the data.
+fn text(data: &[u8], offset: usize, units: usize) -> String {
+    let pairs = data.get(offset..).unwrap_or_default().as_chunks::<2>().0.iter().take(units);
+    let units = pairs.map(|p| u16::from_le_bytes(*p)).take_while(|u| *u != 0);
+    String::from_utf16_lossy(&units.collect::<Vec<_>>())
+}
+
 /// The name a program gives itself in its file, as in Task Manager.
 fn description(path: &str) -> Option<String> {
     let path = HSTRING::from(path);
@@ -235,20 +245,21 @@ fn description(path: &str) -> Option<String> {
         }
         let mut data = vec![0u8; size as usize];
         GetFileVersionInfoW(&path, None, size, data.as_mut_ptr() as *mut _).ok()?;
-        let value = |key: &str| -> Option<&[u16]> {
+        // Where the value starts in `data`, and the length the file claims.
+        let value = |key: &str| -> Option<(usize, usize)> {
             let (mut at, mut length) = (std::ptr::null_mut(), 0);
             let key = HSTRING::from(key);
             let found = VerQueryValueW(data.as_ptr() as *const _, &key, &mut at, &mut length);
-            // SAFETY: inside `data`, and Windows gives the length in 16-bit units for texts.
-            (found.as_bool() && length > 0)
-                .then(|| std::slice::from_raw_parts(at as *const u16, length as usize))
+            let start = (at as usize).wrapping_sub(data.as_ptr() as usize);
+            (found.as_bool() && length > 0).then_some((start, length as usize))
         };
-        // For this key the length is in bytes: only the first language and code page are used.
-        let languages = value("\\VarFileInfo\\Translation").filter(|l| l.len() >= 4)?;
-        let (language, page) = (languages[0], languages[1]);
+        // Only the first language and code page are used.
+        let (start, _) = value("\\VarFileInfo\\Translation")?;
+        let &[a, b, c, d] = data.get(start..)?.first_chunk()?;
+        let (language, page) = (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]));
         let key = format!("\\StringFileInfo\\{language:04x}{page:04x}\\FileDescription");
-        let text = String::from_utf16_lossy(value(&key)?);
-        Some(text.trim_end_matches('\0').into())
+        let (start, units) = value(&key)?;
+        Some(text(&data, start, units))
     }
 }
 
@@ -291,6 +302,31 @@ mod tests {
     #[test]
     fn no_sessions_no_rows() {
         assert!(group(vec![], "Sistema").is_empty());
+    }
+
+    #[test]
+    fn a_text_ends_at_its_first_zero_and_inside_the_data() {
+        let data: Vec<u8> = "Nome\0lixo".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(text(&data, 0, 9), "Nome");
+        assert_eq!(text(&data, 10, 4), "lixo");
+        assert_eq!(text(&data, 10, 500), "lixo"); // a damaged file may claim any length
+        assert_eq!(text(&data, 900, 5), "");
+    }
+
+    #[test]
+    fn a_real_program_tells_its_name() {
+        let name = description("C:\\Windows\\explorer.exe").unwrap();
+        assert!(name.contains("Windows") && !name.contains('\0'), "{name:?}");
+    }
+
+    /// Needs a playback device.
+    #[test]
+    #[ignore]
+    fn our_own_visualizer_is_not_a_program_with_sound() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let _listening = crate::taskbar::sound::Sound::open().unwrap();
+        let us = path(std::process::id()).unwrap();
+        assert!(sessions().unwrap().iter().all(|s| s.0 != us));
     }
 
     /// Not a check, a way to look at this PC. Prints no names.
