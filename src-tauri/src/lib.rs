@@ -53,6 +53,7 @@ struct PageState {
     settings: Settings,
     autostart: bool,
     paused: bool,
+    version: &'static str,
     themes: &'static [theme::ThemeColors],
     taskbar: Option<taskbar::Status>,
 }
@@ -63,6 +64,7 @@ fn get_state(state: State<App>) -> PageState {
         settings: state.settings().clone(),
         autostart: state.autostart.is_enabled().unwrap_or(false),
         paused: keys::paused(),
+        version: env!("CARGO_PKG_VERSION"),
         themes: theme::THEMES,
         taskbar: taskbar::status(),
     }
@@ -101,6 +103,13 @@ fn reset_positions(state: State<App>) -> Result<(), String> {
 #[tauri::command]
 fn open_taskbar_settings() {
     let page = w!("ms-settings:taskbar");
+    unsafe { ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL) };
+}
+
+/// A fixed address: nothing from the network decides what opens.
+#[tauri::command]
+fn open_download() {
+    let page = w!("https://github.com/TheVino/SnapNotification/releases/latest");
     unsafe { ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL) };
 }
 
@@ -239,6 +248,7 @@ pub fn run() {
             set_settings,
             reset_positions,
             open_taskbar_settings,
+            open_download,
             set_autostart,
             set_paused
         ])

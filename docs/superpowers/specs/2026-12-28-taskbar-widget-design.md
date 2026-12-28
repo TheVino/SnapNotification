@@ -93,7 +93,7 @@ Branch `spike-taskbar`, local and throwaway.
 - The arrow is in the volume row, with or without media above it. A key press never expands the flyout, and each new appearance starts collapsed.
 - Clicking or dragging a bar sets that program's volume; clicking its icon mutes it. The behavior is the same as the main bar.
 - One row per program, even when it opens several sound sessions; the row changes all of them. System sounds have a row. Closed programs leave the list.
-- Up to six rows are visible; the mouse wheel moves through the rest. The flyout grows away from the screen edge it is anchored to and never leaves the work area.
+- Up to six rows are visible; the mouse wheel, or a click or drag on the mark at the right, moves through the rest. The flyout grows away from the screen edge it is anchored to and never leaves the work area.
 - While expanded, it stays while the pointer is on it, then follows the usual time on screen.
 - Sessions, names and icons are read on a thread of their own, only after the arrow is clicked, through `IAudioSessionManager2`. Nothing of the mixer runs on the key path or while it is collapsed.
 

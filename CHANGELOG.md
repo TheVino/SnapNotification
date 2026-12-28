@@ -5,6 +5,8 @@
 - New: volume mixer. The arrow beside the volume shows each program that uses sound, with its own volume and mute.
 - New: media in the taskbar, with an optional sound visualizer. Off by default, under "Taskbar" in the settings. It sits beside the Windows weather button, and the settings show how to turn that button off.
 - New: the flyout can appear when the next track starts by itself. Off by default.
+- New: "Check for updates" in the settings. It asks GitHub only when clicked, and opens the download page if there is a newer version.
+- The volume no longer jumps when a player opens or closes while its bar is being dragged.
 
 ## 1.0.1
 

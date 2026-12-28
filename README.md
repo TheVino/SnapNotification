@@ -21,7 +21,7 @@ A fast, customizable volume, media and lock-key flyout for Windows 11. It takes 
 - You choose the accent color, size, opacity, rounded corners, time on screen, compact or large-cover layout, and which flyouts appear.
 - Turn on "Allow dragging the flyout" in the settings to put it in any place, separately on each monitor.
 - In Portuguese (pt-BR) or English. On the first run it is Portuguese if Windows is in Portuguese, otherwise English.
-- It makes no network requests, needs no administrator rights and never takes the focus from your game.
+- It makes no network requests, except to GitHub when you click "Check for updates" in the settings. It needs no administrator rights and never takes the focus from your game.
 
 To open the settings, click the tray icon. Its right-click menu also has pause, which gives the keys back to Windows, and quit.
 

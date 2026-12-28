@@ -34,12 +34,18 @@ export interface State {
   settings: Settings
   autostart: boolean
   paused: boolean
+  /** Of this app, for example "1.1.0". */
+  version: string
   themes: Theme[]
   /** About the widget in the taskbar. Null: off, or not known yet. */
-  taskbar: { widgets: boolean; fits: boolean } | null
+  taskbar: { widgets: boolean; fits: boolean; readable: boolean } | null
 }
 
 export interface Actions {
+  /** The number of a newer version, or null. Fails without an answer. */
+  checkUpdate(current: string): Promise<string | null>
+  /** Opens the download page in the browser. */
+  openDownload(): void
   /** `save` is false while a slider is still moving. */
   set(settings: Settings, save: boolean): void
   autostart(on: boolean): void
@@ -186,6 +192,9 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
   const noRoom = text('noRoom', 'p')
   noRoom.id = 'no-room'
   noRoom.className = 'row'
+  const noTaskbar = text('noTaskbar', 'p')
+  noTaskbar.id = 'no-taskbar'
+  noTaskbar.className = 'row'
 
   /** A small taskbar, with or without the weather button. */
   function picture(name: Key, weather: boolean): HTMLElement {
@@ -216,9 +225,33 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
 
   function showTaskbar(): void {
     sound.querySelector('input')!.disabled = !settings.taskbar_media
-    noRoom.hidden = !settings.taskbar_media || taskbar?.fits !== false
+    noRoom.hidden = !settings.taskbar_media || !taskbar?.readable || taskbar.fits
+    noTaskbar.hidden = !settings.taskbar_media || taskbar?.readable !== false
     help.hidden = !settings.taskbar_media || !taskbar?.widgets
     off.hidden = !settings.taskbar_media || !taskbar?.fits || taskbar.widgets
+  }
+
+  let news: 'version' | 'updateNone' | 'updateFound' | 'updateFailed' = 'version'
+  let found = ''
+  const said = el('span')
+  said.setAttribute('role', 'status')
+  const ask = el('button', { type: 'button', name: 'update' })
+  ask.addEventListener('click', async () => {
+    if (found) return actions.openDownload()
+    ask.disabled = true
+    showUpdate()
+    try {
+      found = (await actions.checkUpdate(state.version)) ?? ''
+      news = found ? 'updateFound' : 'updateNone'
+    } catch {
+      news = 'updateFailed'
+    }
+    ask.disabled = false
+    showUpdate()
+  })
+  function showUpdate(): void {
+    said.textContent = t(settings.lang, news).replace('{v}', state.version).replace('{new}', found)
+    ask.textContent = t(settings.lang, ask.disabled ? 'updateChecking' : found ? 'updateOpen' : 'updateCheck')
   }
 
   const byId = (id: string): Theme => state.themes.find((c) => c.id === id)!
@@ -240,16 +273,18 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
       reset),
     el('section', {}, text('taskbar', 'h2'),
       flag('taskbar_media', 'taskbarMedia'),
-      sound, noRoom, help, off),
+      sound, noRoom, noTaskbar, help, off),
     el('section', {}, text('app', 'h2'),
       group('language', 'row choice', radios('lang', 'pt', 'Português'), radios('lang', 'en', 'English')),
       toggle('autostart', 'autostart', (s) => s.autostart, actions.autostart),
-      toggle('paused', 'paused', (s) => s.paused, actions.paused)),
+      toggle('paused', 'paused', (s) => s.paused, actions.paused),
+      el('div', { id: 'update', className: 'row' }, said, ask)),
   )
 
   function translate(): void {
     document.documentElement.lang = settings.lang === 'pt' ? 'pt-BR' : 'en'
     for (const e of root.querySelectorAll<HTMLElement>('[data-t]')) e.textContent = t(settings.lang, e.dataset.t as Key)
+    showUpdate()
   }
 
   function update(next: State): void {

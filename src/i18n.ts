@@ -35,6 +35,7 @@ const pt = {
   taskbarMedia: 'Mostrar mídia na barra de tarefas',
   taskbarSound: 'Mostrar visualizador de som',
   noRoom: 'Sem espaço na barra: o widget precisa de ícones centralizados e de um trecho livre à esquerda.',
+  noTaskbar: 'Não foi possível ler a barra de tarefas, então o widget não aparece. Ele precisa da barra do Windows 11.',
   widgetsTitle: 'Clima do Windows na barra',
   before: 'Antes',
   after: 'Depois',
@@ -47,6 +48,13 @@ const pt = {
   language: 'Idioma',
   autostart: 'Iniciar com o Windows',
   paused: 'Pausar e devolver as teclas ao Windows',
+  version: 'Versão {v}',
+  updateNone: 'Versão {v}: é a mais recente.',
+  updateFound: 'A versão {new} está disponível. A sua é a {v}.',
+  updateFailed: 'Não foi possível verificar. Confira a internet e tente de novo.',
+  updateCheck: 'Verificar atualizações',
+  updateChecking: 'Verificando...',
+  updateOpen: 'Abrir página de download',
   saveFailed: 'Não foi possível salvar. A mudança vale até o app ser fechado.',
 }
 
@@ -90,6 +98,7 @@ const en: Record<Key, string> = {
   taskbarMedia: 'Show media in the taskbar',
   taskbarSound: 'Show the sound visualizer',
   noRoom: 'No room in the taskbar: the widget needs centered icons and free space at the left.',
+  noTaskbar: 'The taskbar could not be read, so the widget does not appear. It needs the Windows 11 taskbar.',
   widgetsTitle: 'Windows weather in the taskbar',
   before: 'Before',
   after: 'After',
@@ -102,6 +111,13 @@ const en: Record<Key, string> = {
   language: 'Language',
   autostart: 'Start with Windows',
   paused: 'Pause and give the keys back to Windows',
+  version: 'Version {v}',
+  updateNone: 'Version {v} is the latest.',
+  updateFound: 'Version {new} is available. Yours is {v}.',
+  updateFailed: 'Could not check. Look at the internet connection and try again.',
+  updateCheck: 'Check for updates',
+  updateChecking: 'Checking...',
+  updateOpen: 'Open the download page',
   saveFailed: 'Could not save. The change lasts until the app closes.',
 }
 

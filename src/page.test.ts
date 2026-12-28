@@ -10,6 +10,7 @@ const state = (): State => ({
   },
   autostart: false,
   paused: false,
+  version: '1.1.0',
   taskbar: null,
   themes: ['light', 'dark', 'forest'].map((id) => ({
     id, background: [1, 2, 3], text: [4, 5, 6], track: [7, 8, 9], accent: null,
@@ -24,7 +25,7 @@ const get = <T extends HTMLElement = HTMLInputElement>(name: string): T => root.
 beforeEach(() => {
   root = document.createElement('main')
   document.body.replaceChildren(root)
-  actions = { set: vi.fn(), autostart: vi.fn(), paused: vi.fn(), resetPosition: vi.fn(), taskbarSettings: vi.fn() }
+  actions = { set: vi.fn(), autostart: vi.fn(), paused: vi.fn(), resetPosition: vi.fn(), taskbarSettings: vi.fn(), checkUpdate: vi.fn(), openDownload: vi.fn() }
   update = build(root, state(), actions as unknown as Actions)
 })
 
@@ -70,11 +71,11 @@ const inTaskbar = (taskbar: State['taskbar'], on: boolean): State => {
 
 it('the Windows Widgets help appears only when it applies', () => {
   const help = (): HTMLElement => root.querySelector('#widgets-help')!
-  update(inTaskbar({ widgets: true, fits: true }, true))
+  update(inTaskbar({ widgets: true, fits: true, readable: true }, true))
   expect(help().hidden).toBe(false)
   get<HTMLButtonElement>('taskbar_settings').click()
   expect(actions.taskbarSettings).toHaveBeenCalledOnce()
-  for (const s of [inTaskbar({ widgets: false, fits: true }, true), inTaskbar({ widgets: true, fits: true }, false), inTaskbar(null, true)]) {
+  for (const s of [inTaskbar({ widgets: false, fits: true, readable: true }, true), inTaskbar({ widgets: true, fits: true, readable: true }, false), inTaskbar(null, true)]) {
     update(s)
     expect(help().hidden).toBe(true)
   }
@@ -82,12 +83,12 @@ it('the Windows Widgets help appears only when it applies', () => {
 
 it('says that Windows Widgets are off, and how to bring them back', () => {
   const off = (): HTMLElement => root.querySelector('#widgets-off')!
-  update(inTaskbar({ widgets: false, fits: true }, true))
+  update(inTaskbar({ widgets: false, fits: true, readable: true }, true))
   expect(off().hidden).toBe(false)
   off().querySelector('button')!.click()
   expect(actions.taskbarSettings).toHaveBeenCalledOnce()
   // Without room the icons may be at the left, and then nobody knows.
-  for (const s of [inTaskbar({ widgets: true, fits: true }, true), inTaskbar({ widgets: false, fits: false }, true), inTaskbar({ widgets: false, fits: true }, false), inTaskbar(null, true)]) {
+  for (const s of [inTaskbar({ widgets: true, fits: true, readable: true }, true), inTaskbar({ widgets: false, fits: false, readable: true }, true), inTaskbar({ widgets: false, fits: true, readable: true }, false), inTaskbar(null, true)]) {
     update(s)
     expect(off().hidden).toBe(true)
   }
@@ -95,10 +96,47 @@ it('says that Windows Widgets are off, and how to bring them back', () => {
 
 it('says when there is no room in the taskbar', () => {
   const note = (): HTMLElement => root.querySelector('#no-room')!
-  update(inTaskbar({ widgets: true, fits: false }, true))
+  update(inTaskbar({ widgets: true, fits: false, readable: true }, true))
   expect(note().hidden).toBe(false)
-  update(inTaskbar({ widgets: true, fits: true }, true))
+  update(inTaskbar({ widgets: true, fits: true, readable: true }, true))
   expect(note().hidden).toBe(true)
+})
+
+it('says when the taskbar cannot be read, and not that it is full', () => {
+  update(inTaskbar({ widgets: false, fits: false, readable: false }, true))
+  expect(root.querySelector<HTMLElement>('#no-taskbar')!.hidden).toBe(false)
+  expect(root.querySelector<HTMLElement>('#no-room')!.hidden).toBe(true)
+  for (const s of [inTaskbar({ widgets: false, fits: false, readable: true }, true), inTaskbar({ widgets: false, fits: false, readable: false }, false), inTaskbar(null, true)]) {
+    update(s)
+    expect(root.querySelector<HTMLElement>('#no-taskbar')!.hidden).toBe(true)
+  }
+})
+
+const updateRow = (): string => root.querySelector('#update')!.textContent!
+
+it('looks for an update only when asked, then offers the download', async () => {
+  expect(actions.checkUpdate).not.toHaveBeenCalled()
+  expect(updateRow()).toContain('Versão 1.1.0')
+  actions.checkUpdate.mockResolvedValue('1.2.0')
+  get<HTMLButtonElement>('update').click()
+  expect(get<HTMLButtonElement>('update').disabled).toBe(true)
+  await vi.waitFor(() => expect(updateRow()).toContain('1.2.0'))
+  expect(actions.checkUpdate).toHaveBeenCalledExactlyOnceWith('1.1.0')
+  get<HTMLButtonElement>('update').click()
+  expect(actions.openDownload).toHaveBeenCalledOnce()
+  expect(actions.checkUpdate).toHaveBeenCalledOnce()
+})
+
+it('says when there is no update or no answer, and can ask again', async () => {
+  actions.checkUpdate.mockResolvedValueOnce(null)
+  get<HTMLButtonElement>('update').click()
+  await vi.waitFor(() => expect(updateRow()).toContain('mais recente'))
+  actions.checkUpdate.mockRejectedValueOnce(new Error('offline'))
+  get<HTMLButtonElement>('update').click()
+  await vi.waitFor(() => expect(updateRow()).toContain('Não foi possível'))
+  update({ ...state(), settings: { ...state().settings, lang: 'en' } })
+  expect(updateRow()).toContain('Could not')
+  expect(actions.openDownload).not.toHaveBeenCalled()
 })
 
 it('time is shown in seconds and sent in milliseconds', () => {

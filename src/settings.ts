@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { type Lang, t } from './i18n'
 import { type State, build } from './page'
+import { checkUpdate } from './update'
 
 const alert = document.getElementById('alert')!
 let frame = 0
@@ -28,6 +29,8 @@ const update = build(document.getElementById('app')!, state, {
   autostart: (on) => void invoke('set_autostart', { on }),
   paused: (on) => void invoke('set_paused', { on }),
   taskbarSettings: () => void invoke('open_taskbar_settings'),
+  checkUpdate,
+  openDownload: () => void invoke('open_download'),
   resetPosition: (lang) => void saving(lang, 'reset_positions'),
 })
 await listen<State>('state-changed', (e) => update(e.payload))

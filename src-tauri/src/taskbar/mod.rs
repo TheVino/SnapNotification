@@ -50,6 +50,8 @@ struct Shared {
     settings: Option<Settings>,
     media: Option<MediaState>,
     room: Option<Room>,
+    /// The last question about the room had no answer.
+    failed: bool,
     status: Option<Status>,
     /// The newest widget thread. It waits for the one before it.
     thread: Option<JoinHandle<()>>,
@@ -61,10 +63,18 @@ pub struct Status {
     /// The Windows Widgets button takes the left end.
     pub widgets: bool,
     pub fits: bool,
+    /// False: this is not the taskbar of Windows 11, or it does not answer.
+    pub readable: bool,
 }
 
-static SHARED: Mutex<Shared> =
-    Mutex::new(Shared { settings: None, media: None, room: None, status: None, thread: None });
+static SHARED: Mutex<Shared> = Mutex::new(Shared {
+    settings: None,
+    media: None,
+    room: None,
+    failed: false,
+    status: None,
+    thread: None,
+});
 static ON_STATUS: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// Goes up each time the widget is turned on or off. A thread of an older turn ends.
 static TURN: AtomicU32 = AtomicU32::new(0);
@@ -155,16 +165,27 @@ fn ask_room() {
                 thread::sleep(Duration::from_secs(1)); // Explorer may be starting
                 room::ask()
             });
-            if let Ok(room) = room {
-                shared().room = Some(room);
-                post(WM_NEWS);
+            {
+                let mut s = shared();
+                s.failed = room.is_err();
+                s.room = room.ok().or(s.room);
             }
+            post(WM_NEWS);
         }
         ASKING.store(false, SeqCst);
         if STALE.load(SeqCst) {
             ask_room(); // it moved between the last two lines
         }
     });
+}
+
+/// `failed`: Explorer was asked and gave no useful answer.
+fn status_of(room: Option<Room>, fits: Option<bool>, failed: bool) -> Option<Status> {
+    let widgets = room.is_some_and(|r| r.widgets.is_some_and(|w| w.0 < r.start));
+    match fits {
+        Some(fits) => Some(Status { widgets, fits, readable: true }),
+        None => failed.then_some(Status { widgets, fits: false, readable: false }),
+    }
 }
 
 struct Widget {
@@ -248,7 +269,9 @@ impl Widget {
         let mut r = RECT::default();
         let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         unsafe {
-            let monitor = MonitorFromWindow(self.tray, MONITOR_DEFAULTTONEAREST);
+            // This taskbar is always on the main monitor, but hidden it lies almost entirely
+            // outside, and the nearest one could then be a monitor below.
+            let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
             let _ = GetWindowRect(self.tray, &mut r);
             let _ = GetMonitorInfoW(monitor, &mut m);
         }
@@ -348,7 +371,10 @@ impl Widget {
         self.ticking = ticking;
         if ticking != Some(FRAME_MS) {
             self.sound = None;
-            self.levels = [0.0; BANDS];
+            if self.levels != [0.0; BANDS] {
+                self.levels = [0.0; BANDS];
+                self.paint(); // or the last bars would still be there afterwards, in silence
+            }
         }
         unsafe {
             match ticking {
@@ -406,9 +432,8 @@ impl Widget {
     }
 
     fn tell(&self, fits: Option<bool>) {
-        let widgets = self.room.is_some_and(|r| r.widgets.is_some_and(|w| w.0 < r.start));
-        let status = fits.map(|fits| Status { widgets, fits });
         let mut s = shared();
+        let status = status_of(self.room, fits, s.failed);
         // Turned off meanwhile: the page already knows.
         if s.status != status && s.settings.as_ref().is_some_and(|s| s.taskbar_media) {
             s.status = status;
@@ -609,6 +634,17 @@ mod tests {
             }
         }
         found
+    }
+
+    #[test]
+    fn a_taskbar_that_cannot_be_read_is_reported() {
+        let room = Room { widgets: Some((6, 158)), start: 882 };
+        let good = Some(Status { widgets: true, fits: true, readable: true });
+        let bad = Some(Status { widgets: false, fits: false, readable: false });
+        assert_eq!(status_of(None, None, false), None); // not known yet
+        assert_eq!(status_of(None, None, true), bad);
+        assert_eq!(status_of(Some(room), Some(true), false), good);
+        assert_eq!(status_of(Some(room), Some(true), true), good); // the last answer still serves
     }
 
     /// These two send messages only to their own windows, but in the real taskbar.
