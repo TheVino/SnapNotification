@@ -32,6 +32,22 @@ With the settings window closed, after the app had started:
 
 These are single runs on a single machine, so take them as an indication.
 
+### Version 1.1
+
+On 2026-12-28, with the taskbar widget and the sound visualizer turned on. 103 presses, all while `benchmark/stress.rs` kept every core busy:
+
+| From the key press to | Median | 95th percentile | Worst | Target (95th percentile) |
+|---|---|---|---|---|
+| Volume changed | 1.3 ms | 1.8 ms | 18.2 ms | under 30 ms |
+| First frame handed to Windows | 3.5 ms | 4.1 ms | 20.6 ms | under 100 ms |
+
+With both options on, the taskbar hidden and the settings window closed after having been used:
+
+| | Measured |
+|---|---|
+| Processor time in 60 s | 47 ms (0.08% of one core), aim under 0.5% |
+| Private memory (private working set) | 28.5 MB |
+
 ## What keeps it fast
 
 - The keyboard hook runs on its own time-critical thread. For each key it only decides "ours or not", posts a message and returns.
