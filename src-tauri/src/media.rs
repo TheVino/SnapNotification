@@ -3,6 +3,7 @@
 //! cannot hold back a volume key.
 use crate::flyout::{self, Show};
 use crate::keys::{Action, HAS_SESSION};
+use crate::taskbar;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, Instant};
@@ -255,7 +256,9 @@ impl Media {
     }
 
     fn publish(&self) {
-        flyout::show(Show::MediaInfo(self.session.is_some().then(|| self.state.clone())));
+        let state = self.session.is_some().then(|| self.state.clone());
+        taskbar::media(state.clone());
+        flyout::show(Show::MediaInfo(state));
     }
 
     fn read_playback(&mut self) {

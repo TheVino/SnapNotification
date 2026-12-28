@@ -115,6 +115,10 @@ fn monitor() -> Monitor {
     monitor_info(unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) })
 }
 
+fn monitor_at(point: POINT) -> Monitor {
+    monitor_info(unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) })
+}
+
 fn monitor_info(handle: HMONITOR) -> Monitor {
     unsafe {
         let mut info = MONITORINFOEXW::default();
@@ -166,19 +170,19 @@ fn sample(lang: Lang) -> MediaState {
     }
 }
 
-impl Flyout {
-    fn wanted(&self, show: &Show) -> bool {
-        if keys::paused() {
-            return false; // Windows shows its own
-        }
-        match show {
-            Show::Volume(_) => self.settings.show_volume,
-            Show::Lock { .. } => self.settings.show_locks,
-            Show::Media => self.settings.show_media && self.media.is_some(),
-            Show::MediaInfo(_) | Show::VolumeInfo(_) => false,
-        }
+/// Whether this news brings up the flyout.
+fn wanted(show: &Show, s: &Settings, paused: bool, has_media: bool) -> bool {
+    match show {
+        Show::MediaAsked => has_media,
+        _ if paused => false, // Windows shows its own
+        Show::Volume(_) => s.show_volume,
+        Show::Lock { .. } => s.show_locks,
+        Show::Media => s.show_media && has_media,
+        Show::MediaInfo(_) | Show::VolumeInfo(_) => false,
     }
+}
 
+impl Flyout {
     fn wake(&mut self) {
         let mut shows = slot().take();
         let mut news = false;
@@ -208,7 +212,8 @@ impl Flyout {
             self.fade_to(0.0); // the player closed; keep the last picture while fading
             return;
         }
-        let Some(show) = shows.into_iter().rfind(|s| self.wanted(s)) else {
+        let wanted = |s: &Show| wanted(s, &self.settings, keys::paused(), self.media.is_some());
+        let Some(show) = shows.into_iter().rfind(wanted) else {
             if news {
                 self.render(); // nothing happens while hidden
             }
@@ -216,14 +221,19 @@ impl Flyout {
         };
         {
             // A media key right after a volume key: the media is already there, keep the volume row.
-            let keep = show == Show::Media && matches!(self.current, Some(Show::Volume(_)));
+            let asked = show == Show::MediaAsked;
+            let show = if asked { Show::Media } else { show };
+            let keep = show == Show::Media
+                && self.settings.show_media
+                && matches!(self.current, Some(Show::Volume(_)));
             if !keep {
                 self.current = Some(show);
             }
             if !self.hovered {
-                self.monitor = monitor(); // never move away from under the mouse
                 // It may land under a resting pointer.
                 let _ = unsafe { GetCursorPos(&mut self.pointer) };
+                // Never moves away from under the mouse.
+                self.monitor = if asked { monitor_at(self.pointer) } else { monitor() };
             }
             self.render();
             self.fade_to(1.0);
@@ -234,8 +244,8 @@ impl Flyout {
     }
 
     fn view(&self) -> Option<View<'_>> {
-        let media =
-            self.media.as_ref().or(self.preview.as_ref()).filter(|_| self.settings.show_media);
+        let any = self.media.as_ref().or(self.preview.as_ref());
+        let media = any.filter(|_| self.settings.show_media);
         let over = self.slide.map(|s| s.0).or(self.over);
         let seek = self.slide.filter(|s| s.0 == Target::Progress).map(|s| s.2);
         let with_media = |media, volume| View::Media { media, volume, over, seek };
@@ -244,8 +254,8 @@ impl Flyout {
                 media.map_or(View::Volume { volume: *v, over }, |m| with_media(m, Some(*v)))
             }
             Show::Lock { caps, on } => View::Lock { caps: *caps, on: *on },
-            Show::Media => with_media(media?, None::<VolumeState>),
-            Show::MediaInfo(_) | Show::VolumeInfo(_) => return None,
+            Show::Media => with_media(any?, None::<VolumeState>),
+            Show::MediaAsked | Show::MediaInfo(_) | Show::VolumeInfo(_) => return None,
         })
     }
 
@@ -708,6 +718,15 @@ pub fn apply(settings: Settings) {
 mod tests {
     use super::*;
     use crate::audio::VolumeState;
+
+    #[test]
+    fn a_click_on_the_widget_always_opens_the_media() {
+        let off = Settings { show_media: false, ..Settings::default() };
+        assert!(wanted(&Show::MediaAsked, &off, true, true));
+        assert!(!wanted(&Show::MediaAsked, &off, false, false)); // nothing to show
+        assert!(!wanted(&Show::Media, &off, false, true));
+        assert!(!wanted(&Show::Volume(Default::default()), &Settings::default(), true, true));
+    }
 
     #[test]
     fn the_sample_speaks_the_chosen_language() {

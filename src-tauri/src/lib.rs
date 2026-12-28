@@ -6,6 +6,7 @@ mod keys;
 mod labels;
 mod media;
 mod settings;
+mod taskbar;
 mod theme;
 #[cfg(feature = "latency-log")]
 mod trace;
@@ -48,6 +49,7 @@ struct PageState {
     autostart: bool,
     paused: bool,
     themes: &'static [theme::ThemeColors],
+    taskbar: Option<taskbar::Status>,
 }
 
 #[tauri::command]
@@ -57,6 +59,7 @@ fn get_state(state: State<App>) -> PageState {
         autostart: state.autostart.is_enabled().unwrap_or(false),
         paused: keys::paused(),
         themes: theme::THEMES,
+        taskbar: taskbar::status(),
     }
 }
 
@@ -77,6 +80,7 @@ fn set_settings(state: State<App>, settings: Settings, save: bool) -> Result<(),
     }
     *current = new.clone();
     flyout::apply(new.clone());
+    taskbar::apply(&new);
     if save { settings::save(&state.file, &new).map_err(|e| e.to_string()) } else { Ok(()) }
 }
 
@@ -177,7 +181,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let _ = settings::save(&state.file, &saved); // still in place until the app closes
     };
     flyout::start(app.state::<App>().settings().clone(), Box::new(moved));
+    let handle = app.handle().clone();
+    taskbar::on_status(Box::new(move || tell_page(&handle)));
     keys::start(action::start());
+    taskbar::apply(&app.state::<App>().settings());
 
     TrayIconBuilder::new()
         .icon(app.default_window_icon().expect("bundled icon").clone())

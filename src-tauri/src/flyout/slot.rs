@@ -13,6 +13,8 @@ pub enum Show {
     VolumeInfo(VolumeState),
     /// Brings up the current media.
     Media,
+    /// The same, whatever the settings say: the user clicked for it.
+    MediaAsked,
     /// What is playing now, or None without a session. Never brings up the flyout by itself.
     MediaInfo(Option<MediaState>),
 }
