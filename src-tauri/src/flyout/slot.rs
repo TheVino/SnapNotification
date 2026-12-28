@@ -15,6 +15,8 @@ pub enum Show {
     Media,
     /// The same, whatever the settings say: the user clicked for it.
     MediaAsked,
+    /// The same, because the next track started by itself.
+    NextTrack,
     /// What is playing now, or None without a session. Never brings up the flyout by itself.
     MediaInfo(Option<MediaState>),
 }

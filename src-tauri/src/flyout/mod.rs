@@ -178,6 +178,7 @@ fn wanted(show: &Show, s: &Settings, paused: bool, has_media: bool) -> bool {
         Show::Volume(_) => s.show_volume,
         Show::Lock { .. } => s.show_locks,
         Show::Media => s.show_media && has_media,
+        Show::NextTrack => s.show_next && has_media,
         Show::MediaInfo(_) | Show::VolumeInfo(_) => false,
     }
 }
@@ -222,7 +223,7 @@ impl Flyout {
         {
             // A media key right after a volume key: the media is already there, keep the volume row.
             let asked = show == Show::MediaAsked;
-            let show = if asked { Show::Media } else { show };
+            let show = if show == Show::NextTrack || asked { Show::Media } else { show };
             let keep = show == Show::Media
                 && self.settings.show_media
                 && matches!(self.current, Some(Show::Volume(_)));
@@ -255,7 +256,7 @@ impl Flyout {
             }
             Show::Lock { caps, on } => View::Lock { caps: *caps, on: *on },
             Show::Media => with_media(any?, None::<VolumeState>),
-            Show::MediaAsked | Show::MediaInfo(_) | Show::VolumeInfo(_) => return None,
+            _ => return None, // never the current one
         })
     }
 
@@ -726,6 +727,15 @@ mod tests {
         assert!(!wanted(&Show::MediaAsked, &off, false, false)); // nothing to show
         assert!(!wanted(&Show::Media, &off, false, true));
         assert!(!wanted(&Show::Volume(Default::default()), &Settings::default(), true, true));
+    }
+
+    #[test]
+    fn the_next_track_has_its_own_switch() {
+        let on = Settings { show_next: true, show_media: false, ..Settings::default() };
+        assert!(wanted(&Show::NextTrack, &on, false, true));
+        assert!(!wanted(&Show::NextTrack, &on, true, true));
+        assert!(!wanted(&Show::NextTrack, &on, false, false));
+        assert!(!wanted(&Show::NextTrack, &Settings::default(), false, true));
     }
 
     #[test]

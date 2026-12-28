@@ -94,6 +94,42 @@ pub struct MediaState {
     pub cover: Option<Arc<Cover>>,
 }
 
+/// Tells a track that started by itself from one that was chosen: the one before it had reached
+/// its end. Players often report the new length before the new title, so the end is remembered.
+#[derive(Default)]
+struct Turn {
+    /// When the current track was last seen near its end.
+    ended: Option<Instant>,
+    /// A new track came after such an end, and nobody was told yet.
+    next: Option<Instant>,
+}
+
+impl Turn {
+    /// Wide enough for players that fade one track into the next.
+    const NEAR: Duration = Duration::from_secs(15);
+
+    fn before_update(&mut self, old: &MediaState, now: Instant) {
+        if let Some(t) = old.timeline
+            && t.duration.saturating_sub(t.position(old.playing, now)) <= Self::NEAR
+        {
+            self.ended = Some(now);
+        }
+    }
+
+    fn new_text(&mut self, had_title: bool, now: Instant) {
+        let fresh = |at: &Instant| now.saturating_duration_since(*at) <= Self::NEAR;
+        if self.ended.take().filter(fresh).is_some() && had_title {
+            self.next = Some(now);
+        }
+    }
+
+    /// True once per track, as soon as it plays.
+    fn due(&mut self, playing: bool, now: Instant) -> bool {
+        self.next = self.next.filter(|at| now.saturating_duration_since(*at) <= Self::NEAR);
+        playing && self.next.take().is_some()
+    }
+}
+
 pub enum Event {
     Ready(Manager),
     /// The Windows service did not answer.
@@ -131,6 +167,7 @@ pub struct Media {
     session: Option<(Session, [i64; 3])>,
     request: u32,
     state: MediaState,
+    turn: Turn,
 }
 
 impl Media {
@@ -143,6 +180,7 @@ impl Media {
             session: None,
             request: 0,
             state: MediaState::default(),
+            turn: Turn::default(),
         };
         media.ask_manager();
         media
@@ -207,6 +245,10 @@ impl Media {
             Event::Text(request, title, artist) if request == self.request => {
                 if title != self.state.title || artist != self.state.artist {
                     self.state.cover = None; // the new one is on its way
+                    let now = Instant::now();
+                    self.turn.before_update(&self.state, now);
+                    self.turn.new_text(!self.state.title.is_empty(), now);
+                    self.state.timeline = None; // or the old end would count for the next track
                 }
                 self.read_playback(); // the length is the new track's
                 self.state.title = title;
@@ -228,6 +270,7 @@ impl Media {
             let _ = old.RemoveTimelinePropertiesChanged(timeline);
         }
         self.state = MediaState::default();
+        self.turn = Turn::default();
         self.request += 1;
         let session = self.manager.as_ref().and_then(|(m, _)| m.GetCurrentSession().ok());
         HAS_SESSION.store(session.is_some(), SeqCst);
@@ -255,14 +298,18 @@ impl Media {
         self.publish();
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
         let state = self.session.is_some().then(|| self.state.clone());
         taskbar::media(state.clone());
         flyout::show(Show::MediaInfo(state));
+        if self.turn.due(self.state.playing, Instant::now()) {
+            flyout::show(Show::NextTrack);
+        }
     }
 
     fn read_playback(&mut self) {
         let Some((session, _)) = &self.session else { return };
+        self.turn.before_update(&self.state, Instant::now());
         if let Ok(info) = session.GetPlaybackInfo() {
             self.state.playing = info.PlaybackStatus() == Ok(Status::Playing);
             if let Ok(controls) = info.Controls() {
@@ -407,6 +454,57 @@ mod tests {
     use super::*;
 
     const SECOND: i64 = 10_000_000; // in WinRT's 100 ns units
+
+    /// A track of 200 s, playing, `position` seconds in.
+    fn at(position: u64, now: Instant) -> MediaState {
+        let (position, duration) = (Duration::from_secs(position), Duration::from_secs(200));
+        let timeline = Some(Timeline { position, duration, read_at: now });
+        MediaState { timeline, playing: true, ..Default::default() }
+    }
+
+    #[test]
+    fn a_track_that_ended_announces_the_next_one_once() {
+        let (mut t, now) = (Turn::default(), Instant::now());
+        t.before_update(&at(190, now), now); // within 15 s of the end
+        t.new_text(true, now + Duration::from_secs(1));
+        assert!(!t.due(false, now + Duration::from_secs(1))); // still loading
+        assert!(t.due(true, now + Duration::from_secs(2)));
+        assert!(!t.due(true, now + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn a_moment_without_a_title_does_not_lose_the_news() {
+        let (mut t, now) = (Turn::default(), Instant::now());
+        t.before_update(&at(199, now), now);
+        t.new_text(true, now); // the title went away
+        t.new_text(false, now + Duration::from_secs(1)); // and the next one came
+        assert!(t.due(true, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn skipping_in_the_middle_announces_nothing() {
+        let (mut t, now) = (Turn::default(), Instant::now());
+        t.before_update(&at(60, now), now);
+        t.new_text(true, now + Duration::from_secs(1));
+        assert!(!t.due(true, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn an_old_ending_a_first_track_or_no_length_announce_nothing() {
+        let now = Instant::now();
+        let mut t = Turn::default();
+        t.before_update(&at(190, now), now);
+        t.new_text(true, now + Duration::from_secs(20));
+        assert!(!t.due(true, now + Duration::from_secs(20)));
+        let mut t = Turn::default();
+        t.before_update(&at(190, now), now);
+        t.new_text(false, now);
+        assert!(!t.due(true, now));
+        let mut t = Turn::default();
+        t.before_update(&MediaState { playing: true, ..Default::default() }, now);
+        t.new_text(true, now);
+        assert!(!t.due(true, now));
+    }
 
     #[test]
     fn position_moves_only_while_playing() {
