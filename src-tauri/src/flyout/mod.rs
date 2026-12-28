@@ -12,9 +12,10 @@ use crate::canvas::{Fonts, Gpu};
 use crate::keys;
 use crate::labels::label;
 use crate::media::{MediaState, Timeline};
+use crate::mixer::{self, AppVolume};
 use crate::settings::{Lang, Place, Settings};
 use crate::theme::{self, Theme};
-use draw::View;
+use draw::{Mixer, View};
 use layout::{Area, Target};
 use place::Rect;
 use slot::Slot;
@@ -67,6 +68,17 @@ pub fn show(show: Show) {
 /// Called when the user dropped the flyout: monitor and place.
 pub type Moved = Box<dyn Fn(String, Place) + Send>;
 
+/// The open list of programs.
+struct Expanded {
+    /// None until the first answer: the flyout grows only then, once.
+    apps: Option<Vec<AppVolume>>,
+    first: usize,
+    /// Came while a program's bar was being dragged.
+    waiting: Option<Vec<AppVolume>>,
+    /// What the mouse wheel moved and is not a whole row yet.
+    wheel: i32,
+}
+
 struct Flyout {
     hwnd: HWND,
     settings: Settings,
@@ -95,6 +107,7 @@ struct Flyout {
     slide_length: Option<Duration>,
     /// Pointer and window positions when dragging began.
     drag: Option<(POINT, RECT)>,
+    mixer: Option<Expanded>,
     moved: Moved,
     scale: f32,
     /// Chosen when the flyout appears, so it does not jump when the focus moves.
@@ -195,6 +208,10 @@ impl Flyout {
                     news = true;
                 }
             }
+            if let Show::MixerInfo(apps) = s {
+                news |= self.take_apps(std::mem::take(apps));
+                return false;
+            }
             let Show::MediaInfo(info) = s else { return true };
             self.media = info.take();
             // Another track or none: what is being dragged is no longer there.
@@ -230,6 +247,9 @@ impl Flyout {
             if !keep {
                 self.current = Some(show);
             }
+            if !matches!(self.current, Some(Show::Volume(_))) {
+                self.collapse(); // the list belongs to the volume row
+            }
             if !self.hovered {
                 // It may land under a resting pointer.
                 let _ = unsafe { GetCursorPos(&mut self.pointer) };
@@ -249,10 +269,14 @@ impl Flyout {
         let media = any.filter(|_| self.settings.show_media);
         let over = self.slide.map(|s| s.0).or(self.over);
         let seek = self.slide.filter(|s| s.0 == Target::Progress).map(|s| s.2);
-        let with_media = |media, volume| View::Media { media, volume, over, seek };
+        let mixer = self
+            .mixer
+            .as_ref()
+            .and_then(|m| m.apps.as_ref().map(|apps| Mixer { apps, first: m.first }));
+        let with_media = |media, volume| View::Media { media, volume, over, seek, mixer };
         Some(match self.current.as_ref()? {
             Show::Volume(v) => {
-                media.map_or(View::Volume { volume: *v, over }, |m| with_media(m, Some(*v)))
+                media.map_or(View::Volume { volume: *v, over, mixer }, |m| with_media(m, Some(*v)))
             }
             Show::Lock { caps, on } => View::Lock { caps: *caps, on: *on },
             Show::Media => with_media(any?, None::<VolumeState>),
@@ -261,7 +285,11 @@ impl Flyout {
     }
 
     fn target_at(&self, l: LPARAM) -> Option<(Target, Area)> {
-        layout::hit(&self.view()?.targets(self.theme.layout), self.scale, point(l))
+        self.find(point(l))
+    }
+
+    fn find(&self, at: (i32, i32)) -> Option<(Target, Area)> {
+        layout::hit(&self.view()?.targets(self.theme.layout), self.scale, at)
     }
 
     /// Draws the current state and puts the window in place, still at its current alpha.
@@ -338,6 +366,7 @@ impl Flyout {
             #[cfg(feature = "latency-log")]
             crate::trace::write();
             self.current = None;
+            self.collapse();
             self.hovered = false;
             self.over = None;
             self.slide = None;
@@ -381,7 +410,9 @@ impl Flyout {
         self.enter(); // it may have appeared under a resting pointer
         self.pressed = None;
         let target = self.target_at(l);
-        if let Some((bar @ (Target::Volume | Target::Progress), place)) = target {
+        if let Some((bar @ (Target::Volume | Target::Progress | Target::AppVolume(_)), place)) =
+            target
+        {
             unsafe { SetCapture(self.hwnd) };
             self.slide_length = self.media.as_ref().and_then(|m| m.timeline).map(|t| t.duration);
             self.slide = Some((bar, place, -1.0));
@@ -450,10 +481,21 @@ impl Flyout {
         let Some((bar, place, old)) = self.slide else { return };
         let new = place.fraction(point(l).0, self.scale);
         self.slide = Some((bar, place, new));
-        if bar == Target::Progress {
-            self.render();
-        } else if percent(new) != percent(old) || old < 0.0 {
-            action::set_volume(percent(new));
+        let percent_moved = percent(new) != percent(old) || old < 0.0;
+        match bar {
+            Target::Progress => self.render(),
+            Target::AppVolume(n) if percent_moved => {
+                let apps = self.mixer.as_mut().and_then(|m| m.apps.as_mut());
+                if let Some(app) = apps.and_then(|a| a.get_mut(n)) {
+                    // Shown at once; the list is read again a moment later.
+                    app.percent = percent(new);
+                    app.muted &= app.percent == 0;
+                    mixer::set(&app.id, app.percent);
+                    self.render();
+                }
+            }
+            Target::Volume if percent_moved => action::set_volume(percent(new)),
+            _ => {}
         }
     }
 
@@ -462,6 +504,9 @@ impl Flyout {
     fn end_slide(&mut self) -> Option<(Target, Area, f32)> {
         let slide = self.slide.take()?;
         let _ = unsafe { ReleaseCapture() };
+        if let Some(apps) = self.mixer.as_mut().and_then(|m| m.waiting.take()) {
+            self.take_apps(apps);
+        }
         self.hovered = false;
         self.enter();
         Some(slide)
@@ -521,10 +566,86 @@ impl Flyout {
             return;
         }
         let pressed = self.pressed.take();
-        if let Some(Target::Button(action)) = pressed
-            && pressed == self.target_at(l).map(|t| t.0)
-        {
-            keys::send(action);
+        if pressed != self.target_at(l).map(|t| t.0) {
+            return;
+        }
+        match pressed {
+            Some(Target::Button(action)) => keys::send(action),
+            Some(Target::Expand) if self.mixer.is_some() => {
+                self.collapse();
+                self.resized();
+            }
+            Some(Target::Expand) => {
+                self.mixer = Some(Expanded { apps: None, first: 0, waiting: None, wheel: 0 });
+                mixer::open(self.settings.lang);
+            }
+            Some(Target::AppMute(n)) => {
+                let apps = self.mixer.as_ref().and_then(|m| m.apps.as_ref());
+                if let Some(app) = apps.and_then(|a| a.get(n)) {
+                    mixer::toggle_mute(&app.id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collapse(&mut self) {
+        if self.mixer.take().is_some() {
+            mixer::close();
+            if matches!(self.slide, Some((Target::AppVolume(_), ..))) {
+                self.slide = None;
+                let _ = unsafe { ReleaseCapture() };
+            }
+            self.pressed = None;
+        }
+    }
+
+    /// A new list. True when there is something to draw.
+    fn take_apps(&mut self, apps: Vec<AppVolume>) -> bool {
+        let Some(m) = &mut self.mixer else { return false }; // closed meanwhile
+        if matches!(self.slide, Some((Target::AppVolume(_), ..))) {
+            m.waiting = Some(apps); // rows must not move under a dragged bar
+            return false;
+        }
+        m.first = layout::scroll(m.first, apps.len(), 0);
+        let same_rows = m
+            .apps
+            .as_ref()
+            .is_some_and(|old| old.iter().map(|a| &a.id).eq(apps.iter().map(|a| &a.id)));
+        m.apps = Some(apps);
+        if !same_rows {
+            self.pressed = None; // another program may be under the pointer now
+            self.resized();
+        }
+        true
+    }
+
+    fn wheel(&mut self, delta: i32) {
+        let Some(m) = &mut self.mixer else { return };
+        if self.slide.is_some() {
+            return;
+        }
+        m.wheel += delta;
+        let rows = m.wheel / WHEEL_DELTA as i32;
+        m.wheel %= WHEEL_DELTA as i32;
+        let first = layout::scroll(m.first, m.apps.as_ref().map_or(0, Vec::len), -rows);
+        if first != m.first {
+            m.first = first;
+            self.pressed = None;
+            self.resized();
+        }
+    }
+
+    /// Draws, then looks again at what is under a pointer that did not move.
+    fn resized(&mut self) {
+        self.render();
+        let mut at = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut at) };
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut at) };
+        let over = self.find((at.x, at.y)).map(|t| t.0);
+        if self.hovered && over != self.over {
+            self.over = over;
+            self.render();
         }
     }
 
@@ -606,6 +727,7 @@ extern "system" fn wndproc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             let settings = unsafe { Box::from_raw(l.0 as *mut Settings) };
             with(|f| f.apply(*settings));
         }
+        WM_MOUSEWHEEL => with(|f| f.wheel((w.0 >> 16) as i16 as i32)),
         // Something else took the mouse.
         WM_CAPTURECHANGED => with(Flyout::let_go),
         WM_PREVIEW => with(|f| f.set_preview(w.0 == 1)),
@@ -662,6 +784,7 @@ fn run(settings: Settings, moved: Moved, ready: mpsc::Sender<()>) -> Result<()> 
             slide: None,
             slide_length: None,
             drag: None,
+            mixer: None,
             moved,
             scale: 1.0,
             monitor: monitor(),

@@ -69,3 +69,37 @@ impl Painter<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    /// Not a check, a way to look: `LOOK=<folder> cargo test --lib pictures -- --ignored`
+    #[test]
+    #[ignore]
+    fn pictures() {
+        let folder = std::env::var("LOOK").unwrap();
+        let fonts = Fonts::new().unwrap();
+        let media = |title: &str, artist: &str| MediaState {
+            title: title.into(),
+            artist: artist.into(),
+            ..Default::default()
+        };
+        let all = [
+            media("Um título de música comprido demais para caber", "Artista"),
+            media("Vídeo sem artista", ""),
+            media("", ""),
+        ];
+        let theme = Theme::from_settings(&Settings::default(), true, [76, 194, 255]);
+        for (n, m) in all.iter().enumerate() {
+            let levels = (n != 1).then(|| std::array::from_fn(|i| i as f32 * n as f32 / 22.0));
+            let (fonts, theme) = (&fonts, &theme);
+            let look = Look { fonts, theme, lang: Lang::Pt, hover: n == 0, levels };
+            let size = (width(levels.is_some()), HEIGHT);
+            crate::canvas::tests::png(&format!("{folder}/widget-{n}.png"), size, |dc| {
+                Painter { dc, fonts, theme }.widget(&look, m, None)
+            });
+        }
+    }
+}

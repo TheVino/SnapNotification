@@ -49,6 +49,7 @@ fn color([r, g, b, a]: [u8; 4]) -> D2D1_COLOR_F {
 /// Text formats do not depend on the graphics device, so they outlive it.
 pub struct Fonts {
     pub icon: IDWriteTextFormat,
+    pub small_icon: IDWriteTextFormat,
     pub big_icon: IDWriteTextFormat,
     pub body: IDWriteTextFormat,
     pub small: IDWriteTextFormat,
@@ -88,6 +89,7 @@ impl Fonts {
             };
             Ok(Fonts {
                 icon: format(icons, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                small_icon: format(icons, 10.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 big_icon: format(icons, 28.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 body: format(text, 14.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 small: format(text, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
@@ -261,6 +263,14 @@ impl Painter<'_> {
         self.round(rect(a.x, y, (a.w * fraction).max(thick), thick), thick / 2.0, c)
     }
 
+    /// A small picture that is drawn too rarely to be kept on the graphics device.
+    pub fn picture(&self, c: &Cover, a: Area, opacity: f32) -> Result<()> {
+        let bitmap = upload(self.dc, c)?;
+        let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+        unsafe { self.dc.DrawBitmap(&bitmap, Some(&area(a)), opacity, mode, None, None) };
+        Ok(())
+    }
+
     /// Fills the square, cutting what sticks out, with rounded corners.
     pub fn cover(&self, bitmap: &ID2D1Bitmap1, a: Area) -> Result<()> {
         unsafe {
@@ -286,4 +296,48 @@ impl Painter<'_> {
 /// The text color, barely visible: placeholders and hovered buttons.
 pub fn faint([r, g, b, _]: [u8; 4]) -> [u8; 4] {
     [r, g, b, 24]
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use windows::Win32::{Graphics::Imaging::*, System::Com::*};
+
+    /// Draws into a PNG file, so that a picture can be looked at without a window.
+    pub fn png(
+        path: &str,
+        size: (f32, f32),
+        paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
+    ) {
+        const SCALE: f32 = 2.0;
+        let (w, h) = ((size.0 * SCALE) as u32, (size.1 * SCALE) as u32);
+        let draw = || -> Result<()> {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let wic: IWICImagingFactory =
+                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+                let bitmap =
+                    wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+                let factory: ID2D1Factory =
+                    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+                let target = factory.CreateWicBitmapRenderTarget(&bitmap, &Default::default())?;
+                target.SetDpi(96.0 * SCALE, 96.0 * SCALE);
+                target.BeginDraw();
+                paint(&target.cast()?)?;
+                target.EndDraw(None, None)?;
+                let stream = wic.CreateStream()?;
+                stream.InitializeFromFilename(&HSTRING::from(path), GENERIC_WRITE.0)?;
+                let file = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+                file.Initialize(&stream, WICBitmapEncoderNoCache)?;
+                let mut frame = None;
+                file.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+                let frame = frame.unwrap();
+                frame.Initialize(None)?;
+                frame.WriteSource(&bitmap, std::ptr::null())?;
+                frame.Commit()?;
+                file.Commit()
+            }
+        };
+        draw().unwrap();
+    }
 }

@@ -13,6 +13,11 @@ pub enum Target {
     Button(Action),
     Volume,
     Progress,
+    /// Opens and closes the list of programs.
+    Expand,
+    /// By place in the whole list, not among the visible rows.
+    AppVolume(usize),
+    AppMute(usize),
 }
 
 pub struct MediaLayout {
@@ -56,7 +61,39 @@ pub fn media(layout: Layout, progress: bool) -> MediaLayout {
 
 /// Where the volume bar takes clicks: as wide as the bar, but taller. `top`: of the volume row.
 pub fn volume_bar(top: f32, width: f32) -> Area {
-    Area { x: PAD + 32.0, y: top + ROW / 2.0 - 12.0, w: width - 2.0 * PAD - 72.0, h: 24.0 }
+    Area { x: PAD + 32.0, y: top + ROW / 2.0 - 12.0, w: width - 2.0 * PAD - 100.0, h: 24.0 }
+}
+
+/// The arrow at the end of the volume row.
+pub fn expand(top: f32, width: f32) -> Area {
+    Area { x: width - PAD - 20.0, y: top + ROW / 2.0 - 12.0, w: 24.0, h: 24.0 }
+}
+
+pub const MIXER_ROWS: usize = 6;
+pub const APP_ROW: f32 = 40.0;
+/// Between the volume row and the first program, line included.
+pub const MIXER_TOP: f32 = 5.0;
+
+/// Height of the whole list. An empty one still says so.
+pub fn mixer_height(count: usize) -> f32 {
+    MIXER_TOP + count.clamp(1, MIXER_ROWS) as f32 * APP_ROW + 4.0
+}
+
+/// What can be clicked in the list. `top`: of the list; `first`: the first visible program.
+pub fn mixer(top: f32, width: f32, count: usize, first: usize) -> Vec<(Target, Area)> {
+    let rows = (first..count).take(MIXER_ROWS).enumerate();
+    rows.flat_map(|(row, n)| {
+        let y = top + MIXER_TOP + row as f32 * APP_ROW;
+        let icon = Area { x: PAD - 6.0, y: y + 6.0, w: 28.0, h: 28.0 };
+        let bar = Area { x: 144.0, y: y + 8.0, w: width - 144.0 - PAD - 40.0, h: 24.0 };
+        [(Target::AppMute(n), icon), (Target::AppVolume(n), bar)]
+    })
+    .collect()
+}
+
+/// The first visible program after moving by `lines`. The last page is always full.
+pub fn scroll(first: usize, count: usize, lines: i32) -> usize {
+    first.saturating_add_signed(lines as isize).min(count.saturating_sub(MIXER_ROWS))
 }
 
 /// The bar between the two times.
@@ -101,6 +138,23 @@ mod tests {
         // Dragging goes on outside the bar, and outside the window.
         assert_eq!(bar.fraction(-300, 1.0), 0.0);
         assert_eq!(bar.fraction(900, 1.0), 1.0);
+    }
+
+    #[test]
+    fn six_rows_at_a_time_and_every_program_can_be_reached() {
+        let shown = |first| {
+            let all = mixer(48.0, 280.0, 9, first).into_iter();
+            let bars = all.filter_map(|(t, _)| match t {
+                Target::AppVolume(n) => Some(n),
+                _ => None,
+            });
+            bars.collect::<Vec<_>>()
+        };
+        assert_eq!(shown(0), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(shown(3), [3, 4, 5, 6, 7, 8]);
+        assert_eq!(scroll(0, 9, -3), 0);
+        assert_eq!(scroll(2, 9, 5), 3); // the last page is full
+        assert_eq!(scroll(3, 4, 0), 0); // programs closed meanwhile
     }
 
     #[test]
