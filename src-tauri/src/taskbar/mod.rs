@@ -2,6 +2,7 @@
 //! program's window shares that program's input queue, and nothing else may wait for Explorer.
 mod draw;
 mod room;
+mod sound;
 
 use crate::canvas::{Fonts, Gpu};
 use crate::flyout::{self, Show};
@@ -11,16 +12,17 @@ use crate::theme::{self, Theme};
 use draw::Look;
 use room::Room;
 use serde::Serialize;
+use sound::{BANDS, Sound};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::{LibraryLoader::GetModuleHandleW, Threading::*},
+        System::{Com::*, LibraryLoader::GetModuleHandleW, Threading::*},
         UI::{
             Accessibility::*, Controls::*, HiDpi::*, Input::KeyboardAndMouse::*,
             WindowsAndMessaging::*,
@@ -31,6 +33,12 @@ use windows::{
 
 /// Media, settings or room changed: look at them again.
 const WM_NEWS: u32 = WM_APP + 30;
+/// Another playback device.
+const WM_DEVICE: u32 = WM_APP + 31;
+const FRAME_TIMER: usize = 1;
+const FRAME_MS: u32 = 30;
+/// While something covers the taskbar: only to notice when it is gone.
+const COVERED_MS: u32 = 1000;
 /// DIPs between the widget and what is beside it.
 const GAP: f32 = 8.0;
 
@@ -117,6 +125,11 @@ pub fn media(state: Option<MediaState>) {
     }
 }
 
+/// From any thread: the sound now comes out somewhere else.
+pub fn device_changed() {
+    post(WM_DEVICE);
+}
+
 /// None: turned off, or not known yet.
 pub fn status() -> Option<Status> {
     shared().status
@@ -164,6 +177,17 @@ struct Widget {
     hover: bool,
     /// The taskbar is on screen, not slid away.
     up: bool,
+    /// Pixels per DIP and size in pixels, while the widget is on screen.
+    canvas: Option<(f32, (u32, u32))>,
+    /// Milliseconds between two looks at the sound, while it matters.
+    ticking: Option<u32>,
+    levels: [f32; BANDS],
+    sound: Option<Sound>,
+    /// When the sound was last opened, or tried.
+    opened: Option<Instant>,
+    /// Something is in front of the taskbar, as of `checked`.
+    covered: bool,
+    checked: Instant,
 }
 
 impl Widget {
@@ -206,6 +230,13 @@ impl Widget {
                 room: None,
                 hover: false,
                 up: false,
+                canvas: None,
+                ticking: None,
+                levels: [0.0; BANDS],
+                sound: None,
+                opened: None,
+                covered: false,
+                checked: Instant::now(),
             })
         }
     }
@@ -250,7 +281,8 @@ impl Widget {
     fn place(&self) -> Option<(f32, (i32, i32), Option<i32>)> {
         let room = self.room?;
         let scale = unsafe { GetDpiForWindow(self.tray) } as f32 / 96.0;
-        let size = [draw::WIDTH, draw::HEIGHT].map(|v| (v * scale).round() as i32);
+        let size = [draw::width(self.settings.taskbar_sound), draw::HEIGHT]
+            .map(|v| (v * scale).round() as i32);
         let gap = (GAP * scale).round() as i32;
         Some((scale, (size[0], size[1]), room::spot(room.widgets, room.start, size[0], gap)))
     }
@@ -258,37 +290,116 @@ impl Widget {
     fn render(&mut self) {
         let place = self.place();
         self.tell(place.map(|p| p.2.is_some()));
-        let (Some(media), Some((scale, size, Some(x)))) = (&self.media, place) else {
+        self.canvas = None;
+        if let (Some(_), Some((scale, size, Some(x)))) = (&self.media, place) {
+            if self.up {
+                self.canvas = Some((scale, (size.0 as u32, size.1 as u32)));
+                let mut bar = RECT::default();
+                let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                unsafe {
+                    let _ = GetClientRect(self.tray, &mut bar);
+                    let y = (bar.bottom - size.1) / 2;
+                    let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), x, y, size.0, size.1, flags);
+                }
+            }
+        } else {
             let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
-            return;
-        };
-        if !self.up {
-            return;
         }
-        let mut bar = RECT::default();
-        let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        unsafe {
-            let _ = GetClientRect(self.tray, &mut bar);
-            let y = (bar.bottom - size.1) / 2;
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), x, y, size.0, size.1, flags);
-        }
-        let pixels = (size.0 as u32, size.1 as u32);
+        self.pace();
+        self.paint();
+    }
+
+    fn paint(&mut self) {
+        let (Some(media), Some((scale, size))) = (&self.media, self.canvas) else { return };
         let look = Look {
             fonts: &self.fonts,
             theme: &self.theme,
             lang: self.settings.lang,
             hover: self.hover,
+            levels: self.settings.taskbar_sound.then_some(self.levels),
         };
         for _ in 0..2 {
             if self.gpu.is_none() {
-                self.gpu = Gpu::new(self.hwnd, pixels).ok();
+                self.gpu = Gpu::new(self.hwnd, size).ok();
             }
             let Some(gpu) = &mut self.gpu else { return };
-            if draw::draw(gpu, pixels, scale, &look, media).is_ok() {
+            if draw::draw(gpu, size, scale, &look, media).is_ok() {
                 return;
             }
             self.gpu = None; // device lost: build it again, once
         }
+    }
+
+    /// Listens only while the bars can be seen and the player is playing.
+    fn pace(&mut self) {
+        let playing = self.media.as_ref().is_some_and(|m| m.playing);
+        let run = self.settings.taskbar_sound && playing && self.canvas.is_some();
+        let ticking = run.then_some(if self.covered { COVERED_MS } else { FRAME_MS });
+        if ticking == self.ticking {
+            return;
+        }
+        if self.ticking.is_none() {
+            // The taskbar may still be sliding in, so look at it only later.
+            (self.covered, self.checked) = (false, Instant::now());
+        }
+        self.ticking = ticking;
+        if ticking != Some(FRAME_MS) {
+            self.sound = None;
+            self.levels = [0.0; BANDS];
+        }
+        unsafe {
+            match ticking {
+                Some(ms) => {
+                    SetTimer(Some(self.hwnd), FRAME_TIMER, ms, None);
+                }
+                None => {
+                    self.covered = false;
+                    let _ = KillTimer(Some(self.hwnd), FRAME_TIMER);
+                }
+            }
+        }
+    }
+
+    /// A game or video in full screen, over a taskbar that does not hide itself.
+    fn is_covered(&self) -> bool {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut r);
+            let middle = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+            GetAncestor(WindowFromPoint(middle), GA_ROOT) != self.tray
+        }
+    }
+
+    fn frame(&mut self) {
+        if self.checked.elapsed() >= Duration::from_millis(COVERED_MS as u64 - 50) {
+            (self.covered, self.checked) = (self.is_covered(), Instant::now());
+            self.pace();
+        }
+        if self.ticking != Some(FRAME_MS) {
+            return;
+        }
+        let second = Duration::from_secs(1);
+        if self.sound.is_none() && self.opened.is_none_or(|o| o.elapsed() >= second) {
+            self.opened = Some(Instant::now());
+            self.sound = Sound::open().ok();
+        }
+        let heard = match self.sound.as_mut().map(Sound::read) {
+            Some(Ok(heard)) => heard,
+            Some(Err(_)) => {
+                self.sound = None; // the device is gone
+                None
+            }
+            None => None,
+        };
+        let levels = sound::fall(self.levels, heard.unwrap_or_default());
+        if levels != self.levels {
+            self.levels = levels;
+            self.paint();
+        }
+    }
+
+    fn device_changed(&mut self) {
+        (self.sound, self.opened) = (None, None);
     }
 
     fn tell(&self, fits: Option<bool>) {
@@ -376,6 +487,7 @@ extern "system" fn moved(
 
 extern "system" fn widget_proc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
+        WM_TIMER => with(Widget::frame),
         WM_MOUSEMOVE => with(|w| w.hover(true)),
         WM_MOUSELEAVE => with(|w| w.hover(false)),
         WM_LBUTTONUP => flyout::show(Show::MediaAsked),
@@ -399,6 +511,7 @@ extern "system" fn host_proc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     thread_local!(static CREATED: u32 = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     match m {
         WM_NEWS => with(Widget::news),
+        WM_DEVICE => with(Widget::device_changed),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_DISPLAYCHANGE => {
             with(Widget::news);
             ask_room();
@@ -412,6 +525,7 @@ extern "system" fn host_proc(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
 fn run(turn: u32) -> Result<()> {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let module: HINSTANCE = GetModuleHandleW(None)?.into();
         let cursor = LoadCursorW(None, IDC_ARROW)?;

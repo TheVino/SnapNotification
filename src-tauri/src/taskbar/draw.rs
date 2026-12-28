@@ -1,4 +1,5 @@
 //! What the widget looks like, in DIPs. Nothing is painted behind it: the taskbar shows through.
+use super::sound::BANDS;
 use crate::canvas::{Area, Fonts, Gpu, Painter, area, faint, rect};
 use crate::labels::label;
 use crate::media::MediaState;
@@ -7,7 +8,8 @@ use crate::theme::Theme;
 use windows::{Win32::Graphics::Direct2D::*, core::*};
 
 pub const HEIGHT: f32 = 48.0;
-pub const WIDTH: f32 = 220.0;
+const WIDTH: f32 = 220.0;
+const BARS: f32 = 80.0;
 const COVER: Area = Area { x: 8.0, y: 8.0, w: 32.0, h: 32.0 };
 
 pub struct Look<'a> {
@@ -15,6 +17,12 @@ pub struct Look<'a> {
     pub theme: &'a Theme,
     pub lang: Lang,
     pub hover: bool,
+    /// None: the visualizer is off.
+    pub levels: Option<[f32; BANDS]>,
+}
+
+pub fn width(sound: bool) -> f32 {
+    if sound { WIDTH + BARS } else { WIDTH }
 }
 
 pub fn draw(
@@ -34,7 +42,11 @@ impl Painter<'_> {
         let t = self.theme;
         unsafe { self.dc.Clear(None) };
         if look.hover {
-            self.round(rect(0.0, 4.0, WIDTH, HEIGHT - 8.0), 4.0, faint(t.text))?;
+            self.round(
+                rect(0.0, 4.0, width(look.levels.is_some()), HEIGHT - 8.0),
+                4.0,
+                faint(t.text),
+            )?;
         }
         match cover {
             Some(bitmap) => self.cover(bitmap, COVER)?,
@@ -48,6 +60,12 @@ impl Painter<'_> {
         // One line alone sits in the middle.
         let alone = m.artist.trim().is_empty();
         self.text(title, &self.fonts.small, line(if alone { 15.0 } else { 7.0 }), t.text)?;
-        self.text(&m.artist, &self.fonts.small, line(23.0), t.text_dim)
+        self.text(&m.artist, &self.fonts.small, line(23.0), t.text_dim)?;
+        for (i, level) in look.levels.iter().flatten().enumerate() {
+            let h = 3.0 + level * 25.0;
+            let x = WIDTH + 2.0 + i as f32 * 6.0;
+            self.round(rect(x, (HEIGHT - h) / 2.0, 3.0, h), 1.5, t.accent)?;
+        }
+        Ok(())
     }
 }

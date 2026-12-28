@@ -3,6 +3,7 @@ use crate::audio::Audio;
 use crate::flyout::{self, Show};
 use crate::keys::{Action, WM_ACTION, WM_LOCKS_UNKNOWN};
 use crate::media::{Media, WM_MEDIA};
+use crate::taskbar;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -81,6 +82,7 @@ fn run(ready: mpsc::Sender<u32>) {
                 None
             }
             WM_DEVICE_CHANGED => {
+                taskbar::device_changed();
                 if let Some(a) = audio.as_mut() {
                     a.reopen();
                     if let Some(v) = a.state() {
