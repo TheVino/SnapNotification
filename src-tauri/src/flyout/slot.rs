@@ -1,6 +1,7 @@
 //! Hands the newest state to the flyout thread. A held key must never leave it a backlog.
 use crate::audio::VolumeState;
 use crate::media::MediaState;
+use crate::mixer::AppVolume;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Show {
@@ -19,6 +20,8 @@ pub enum Show {
     NextTrack,
     /// What is playing now, or None without a session. Never brings up the flyout by itself.
     MediaInfo(Option<MediaState>),
+    /// The volume of each program. Never brings up the flyout.
+    MixerInfo(Vec<AppVolume>),
 }
 
 #[derive(Default)]

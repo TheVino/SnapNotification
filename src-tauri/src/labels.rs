@@ -9,6 +9,8 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("media", "Mídia", "Media"),
     ("sample_title", "Nome da música", "Track title"),
     ("sample_artist", "Artista", "Artist"),
+    ("system_sounds", "Sons do sistema", "System sounds"),
+    ("no_apps", "Nenhum programa com som", "No program is using sound"),
     ("settings", "Configurações", "Settings"),
     ("pause", "Pausar", "Pause"),
     ("quit", "Sair", "Quit"),

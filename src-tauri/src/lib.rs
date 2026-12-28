@@ -5,6 +5,7 @@ mod flyout;
 mod keys;
 mod labels;
 mod media;
+mod mixer;
 mod settings;
 mod taskbar;
 mod theme;

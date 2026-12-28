@@ -434,9 +434,17 @@ fn decode(bytes: &[u8]) -> Result<Cover> {
         let (width, height) = (fit(w), fit(h));
         let scaler = wic.CreateBitmapScaler()?;
         scaler.Initialize(&frame, width, height, WICBitmapInterpolationModeFant)?;
+        to_cover(&wic, &scaler.cast()?)
+    }
+}
+
+pub fn to_cover(wic: &IWICImagingFactory, picture: &IWICBitmapSource) -> Result<Cover> {
+    unsafe {
+        let (mut width, mut height) = (0, 0);
+        picture.GetSize(&mut width, &mut height)?;
         let bgra = wic.CreateFormatConverter()?;
         bgra.Initialize(
-            &scaler,
+            picture,
             &GUID_WICPixelFormat32bppPBGRA,
             WICBitmapDitherTypeNone,
             None,

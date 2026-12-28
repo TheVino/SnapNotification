@@ -179,7 +179,7 @@ fn wanted(show: &Show, s: &Settings, paused: bool, has_media: bool) -> bool {
         Show::Lock { .. } => s.show_locks,
         Show::Media => s.show_media && has_media,
         Show::NextTrack => s.show_next && has_media,
-        Show::MediaInfo(_) | Show::VolumeInfo(_) => false,
+        Show::MediaInfo(_) | Show::VolumeInfo(_) | Show::MixerInfo(_) => false,
     }
 }
 
