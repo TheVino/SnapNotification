@@ -15,7 +15,10 @@ export interface Settings {
   show_volume: boolean
   show_media: boolean
   show_locks: boolean
+  show_next: boolean
   unlocked: boolean
+  taskbar_media: boolean
+  taskbar_sound: boolean
   positions: Record<string, unknown>
 }
 
@@ -43,7 +46,7 @@ export interface Actions {
   resetPosition(lang: Lang): void
 }
 
-type Flag = 'show_volume' | 'show_media' | 'show_locks' | 'unlocked'
+type Flag = 'show_volume' | 'show_media' | 'show_locks' | 'show_next' | 'unlocked' | 'taskbar_media' | 'taskbar_sound'
 type Amount = 'size' | 'opacity' | 'radius' | 'time_ms'
 
 const css = ([r, g, b]: Rgb): string => `rgb(${r} ${g} ${b})`
@@ -77,6 +80,7 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
     settings = { ...settings, ...part }
     actions.set(settings, save)
     showGlass()
+    showTaskbar()
   }
 
   const glass = text('glassOn', 'p')
@@ -173,6 +177,11 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
   const reset = el('button', { type: 'button', name: 'reset' }, text('reset'))
   reset.addEventListener('click', () => actions.resetPosition(settings.lang))
 
+  const sound = flag('taskbar_sound', 'taskbarSound')
+  function showTaskbar(): void {
+    sound.querySelector('input')!.disabled = !settings.taskbar_media
+  }
+
   const byId = (id: string): Theme => state.themes.find((c) => c.id === id)!
   root.replaceChildren(
     group('theme', 'cards', card('system', [byId('light'), byId('dark')]), ...state.themes.map((c) => card(c.id, [c]))),
@@ -187,8 +196,12 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
       flag('show_volume', 'showVolume'),
       flag('show_media', 'showMedia'),
       flag('show_locks', 'showLocks'),
+      flag('show_next', 'showNext'),
       flag('unlocked', 'unlocked'),
       reset),
+    el('section', {}, text('taskbar', 'h2'),
+      flag('taskbar_media', 'taskbarMedia'),
+      sound),
     el('section', {}, text('app', 'h2'),
       group('language', 'row choice', radios('lang', 'pt', 'Português'), radios('lang', 'en', 'English')),
       toggle('autostart', 'autostart', (s) => s.autostart, actions.autostart),
@@ -204,6 +217,7 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
     settings = next.settings
     for (const sync of syncs) sync(next)
     showGlass()
+    showTaskbar()
     translate()
   }
   update(state)

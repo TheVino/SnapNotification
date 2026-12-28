@@ -5,7 +5,8 @@ import { type Actions, type State, build } from './page'
 const state = (): State => ({
   settings: {
     lang: 'pt', theme: 'system', accent: null, layout: 'compact', size: 100, opacity: 70, radius: 8,
-    time_ms: 2500, show_volume: true, show_media: true, show_locks: true, unlocked: false, positions: {},
+    time_ms: 2500, show_volume: true, show_media: true, show_locks: true, show_next: false,
+    unlocked: false, taskbar_media: false, taskbar_sound: false, positions: {},
   },
   autostart: false,
   paused: false,
@@ -52,6 +53,13 @@ it('changes add up', () => {
   root.querySelector<HTMLInputElement>('[name="theme"][value="forest"]')!.click()
   expect(actions.set).toHaveBeenLastCalledWith(
     { ...state().settings, show_locks: false, layout: 'large', theme: 'forest' }, true)
+})
+
+it('the visualizer needs the widget', () => {
+  expect(get('taskbar_sound').disabled).toBe(true)
+  get('taskbar_media').click()
+  expect(get('taskbar_sound').disabled).toBe(false)
+  expect(actions.set).toHaveBeenLastCalledWith({ ...state().settings, taskbar_media: true }, true)
 })
 
 it('time is shown in seconds and sent in milliseconds', () => {

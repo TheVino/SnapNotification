@@ -55,7 +55,12 @@ pub struct Settings {
     pub show_volume: bool,
     pub show_media: bool,
     pub show_locks: bool,
+    /// When a track ends and the next one starts by itself.
+    pub show_next: bool,
     pub unlocked: bool,
+    pub taskbar_media: bool,
+    /// Only with `taskbar_media`.
+    pub taskbar_sound: bool,
     /// By monitor device path.
     pub positions: BTreeMap<String, Place>,
 }
@@ -74,7 +79,10 @@ impl Default for Settings {
             show_volume: true,
             show_media: true,
             show_locks: true,
+            show_next: false,
             unlocked: false,
+            taskbar_media: false,
+            taskbar_sound: false,
             positions: BTreeMap::new(),
         }
     }
@@ -141,6 +149,12 @@ mod tests {
         Settings { lang: Lang::Pt, ..Settings::default() }
     }
 
+    #[test]
+    fn a_file_from_v1_keeps_its_values_and_gets_the_new_options_off() {
+        let s = pt(r#"{"theme":"forest","size":130}"#);
+        assert_eq!((s.theme.as_str(), s.size), ("forest", 130));
+        assert_eq!((s.show_next, s.taskbar_media, s.taskbar_sound), (false, false, false));
+    }
     #[test]
     fn empty_or_broken_file_gives_defaults() {
         assert_eq!(pt(""), defaults());
