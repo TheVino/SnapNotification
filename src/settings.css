@@ -55,6 +55,24 @@ h2 + .row { border-radius: 8px 8px 0 0; }
 .choice > label { display: flex; align-items: center; gap: 6px; }
 .choice input { margin: 0; }
 
+[hidden] { display: none !important; }
+section:has(#widgets-help) > .row:not([hidden]):not(:has(~ .row:not([hidden]))) { border-bottom: 0; border-radius: 0 0 8px 8px; }
+p.row { margin: 0; color: var(--dim); font-size: 12px; line-height: 16px; }
+
+/* The taskbar with and without the weather button. */
+#widgets-help { display: grid; justify-items: start; gap: 8px; padding-block: 14px; }
+#widgets-help p { margin: 0; }
+#widgets-how, .picture > span { color: var(--dim); font-size: 12px; line-height: 16px; }
+.picture { display: grid; gap: 4px; width: 100%; }
+.bar { position: relative; display: flex; align-items: center; gap: 14px; height: 36px; padding: 0 10px; font-size: 11px; background: light-dark(#e4e9f2, #171b24); border-radius: 4px; }
+.weather, .widget, .icons { display: flex; align-items: center; gap: 6px; }
+.weather > i { width: 14px; height: 14px; border-radius: 50%; background: #f5b01e; }
+.widget > i { width: 20px; height: 20px; border-radius: 3px; background: linear-gradient(135deg, #7b5cd6, #d65c9e); }
+.bars { display: flex; align-items: center; gap: 2px; }
+.bars > b { width: 2px; border-radius: 1px; background: var(--windows-accent); }
+.icons { position: absolute; left: 50%; translate: -50%; }
+.icons > i { width: 16px; height: 16px; border-radius: 3px; background: light-dark(#a9b4c6, #4a5468); }
+
 button {
   margin-top: 8px;
   padding: 6px 14px;

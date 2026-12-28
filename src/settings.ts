@@ -27,6 +27,7 @@ const update = build(document.getElementById('app')!, state, {
   },
   autostart: (on) => void invoke('set_autostart', { on }),
   paused: (on) => void invoke('set_paused', { on }),
+  taskbarSettings: () => void invoke('open_taskbar_settings'),
   resetPosition: (lang) => void saving(lang, 'reset_positions'),
 })
 await listen<State>('state-changed', (e) => update(e.payload))

@@ -10,6 +10,7 @@ const state = (): State => ({
   },
   autostart: false,
   paused: false,
+  taskbar: null,
   themes: ['light', 'dark', 'forest'].map((id) => ({
     id, background: [1, 2, 3], text: [4, 5, 6], track: [7, 8, 9], accent: null,
   })),
@@ -23,7 +24,7 @@ const get = <T extends HTMLElement = HTMLInputElement>(name: string): T => root.
 beforeEach(() => {
   root = document.createElement('main')
   document.body.replaceChildren(root)
-  actions = { set: vi.fn(), autostart: vi.fn(), paused: vi.fn(), resetPosition: vi.fn() }
+  actions = { set: vi.fn(), autostart: vi.fn(), paused: vi.fn(), resetPosition: vi.fn(), taskbarSettings: vi.fn() }
   update = build(root, state(), actions as unknown as Actions)
 })
 
@@ -60,6 +61,31 @@ it('the visualizer needs the widget', () => {
   get('taskbar_media').click()
   expect(get('taskbar_sound').disabled).toBe(false)
   expect(actions.set).toHaveBeenLastCalledWith({ ...state().settings, taskbar_media: true }, true)
+})
+
+const inTaskbar = (taskbar: State['taskbar'], on: boolean): State => {
+  const s = state()
+  return { ...s, taskbar, settings: { ...s.settings, taskbar_media: on } }
+}
+
+it('the Windows Widgets help appears only when it applies', () => {
+  const help = (): HTMLElement => root.querySelector('#widgets-help')!
+  update(inTaskbar({ widgets: true, fits: true }, true))
+  expect(help().hidden).toBe(false)
+  get<HTMLButtonElement>('taskbar_settings').click()
+  expect(actions.taskbarSettings).toHaveBeenCalledOnce()
+  for (const s of [inTaskbar({ widgets: false, fits: true }, true), inTaskbar({ widgets: true, fits: true }, false), inTaskbar(null, true)]) {
+    update(s)
+    expect(help().hidden).toBe(true)
+  }
+})
+
+it('says when there is no room in the taskbar', () => {
+  const note = (): HTMLElement => root.querySelector('#no-room')!
+  update(inTaskbar({ widgets: true, fits: false }, true))
+  expect(note().hidden).toBe(false)
+  update(inTaskbar({ widgets: true, fits: true }, true))
+  expect(note().hidden).toBe(true)
 })
 
 it('time is shown in seconds and sent in milliseconds', () => {

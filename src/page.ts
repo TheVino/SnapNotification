@@ -35,6 +35,8 @@ export interface State {
   autostart: boolean
   paused: boolean
   themes: Theme[]
+  /** About the widget in the taskbar. Null: off, or not known yet. */
+  taskbar: { widgets: boolean; fits: boolean } | null
 }
 
 export interface Actions {
@@ -44,6 +46,8 @@ export interface Actions {
   paused(on: boolean): void
   /** `lang`: for the message when it cannot be saved. */
   resetPosition(lang: Lang): void
+  /** Opens the Windows page where the Widgets button is turned off. */
+  taskbarSettings(): void
 }
 
 type Flag = 'show_volume' | 'show_media' | 'show_locks' | 'show_next' | 'unlocked' | 'taskbar_media' | 'taskbar_sound'
@@ -74,6 +78,7 @@ function text(key: Key, tag: 'span' | 'legend' | 'h2' | 'p' = 'span'): HTMLEleme
 /** Draws the page once. The returned function brings in a state changed elsewhere (tray, dragging). */
 export function build(root: HTMLElement, state: State, actions: Actions): (state: State) => void {
   let settings = state.settings
+  let taskbar = state.taskbar
   const syncs: ((s: State) => void)[] = []
 
   function change(part: Partial<Settings>, save = true): void {
@@ -178,8 +183,36 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
   reset.addEventListener('click', () => actions.resetPosition(settings.lang))
 
   const sound = flag('taskbar_sound', 'taskbarSound')
+  const noRoom = text('noRoom', 'p')
+  noRoom.id = 'no-room'
+  noRoom.className = 'row'
+
+  /** A small taskbar, with or without the weather button. */
+  function picture(name: Key, weather: boolean): HTMLElement {
+    const widget = el('span', { className: 'widget' }, el('i'), text('sampleTitle'),
+      el('span', { className: 'bars' }, ...[5, 11, 14, 8, 10].map((h) => {
+        const bar = el('b')
+        bar.style.height = `${h}px`
+        return bar
+      })))
+    const icons = el('span', { className: 'icons' }, ...[1, 2, 3, 4].map(() => el('i')))
+    const left = weather ? [el('span', { className: 'weather' }, el('i'), text('sampleWeather'))] : []
+    const bar = el('div', { className: 'bar' }, ...left, widget, icons)
+    bar.setAttribute('aria-hidden', 'true')
+    return el('div', { className: 'picture' }, text(name), bar)
+  }
+  const openTaskbar = el('button', { type: 'button', name: 'taskbar_settings' }, text('widgetsOpen'))
+  openTaskbar.addEventListener('click', () => actions.taskbarSettings())
+  const how = text('widgetsHow', 'p')
+  how.id = 'widgets-how'
+  openTaskbar.setAttribute('aria-describedby', how.id)
+  const help = el('div', { id: 'widgets-help', className: 'row' },
+    text('widgetsTitle', 'p'), picture('before', true), picture('after', false), how, openTaskbar)
+
   function showTaskbar(): void {
     sound.querySelector('input')!.disabled = !settings.taskbar_media
+    noRoom.hidden = !settings.taskbar_media || taskbar?.fits !== false
+    help.hidden = !settings.taskbar_media || !taskbar?.widgets
   }
 
   const byId = (id: string): Theme => state.themes.find((c) => c.id === id)!
@@ -201,7 +234,7 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
       reset),
     el('section', {}, text('taskbar', 'h2'),
       flag('taskbar_media', 'taskbarMedia'),
-      sound),
+      sound, noRoom, help),
     el('section', {}, text('app', 'h2'),
       group('language', 'row choice', radios('lang', 'pt', 'Português'), radios('lang', 'en', 'English')),
       toggle('autostart', 'autostart', (s) => s.autostart, actions.autostart),
@@ -215,6 +248,7 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
 
   function update(next: State): void {
     settings = next.settings
+    taskbar = next.taskbar
     for (const sync of syncs) sync(next)
     showGlass()
     showTaskbar()

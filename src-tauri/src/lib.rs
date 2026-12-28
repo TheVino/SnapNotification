@@ -26,7 +26,11 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::PageLoadEvent,
 };
-use windows::Win32::System::Threading::*;
+use windows::Win32::{
+    System::Threading::*,
+    UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+};
+use windows::core::w;
 
 struct App {
     file: PathBuf,
@@ -91,6 +95,13 @@ fn reset_positions(state: State<App>) -> Result<(), String> {
     current.positions.clear();
     flyout::apply(current.clone());
     settings::save(&state.file, &current).map_err(|e| e.to_string())
+}
+
+/// Windows lets only the user turn its Widgets button off, so this opens the place to do it.
+#[tauri::command]
+fn open_taskbar_settings() {
+    let page = w!("ms-settings:taskbar");
+    unsafe { ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL) };
 }
 
 #[tauri::command]
@@ -227,6 +238,7 @@ pub fn run() {
             get_state,
             set_settings,
             reset_positions,
+            open_taskbar_settings,
             set_autostart,
             set_paused
         ])
