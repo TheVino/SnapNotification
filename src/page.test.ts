@@ -80,6 +80,19 @@ it('the Windows Widgets help appears only when it applies', () => {
   }
 })
 
+it('says that Windows Widgets are off, and how to bring them back', () => {
+  const off = (): HTMLElement => root.querySelector('#widgets-off')!
+  update(inTaskbar({ widgets: false, fits: true }, true))
+  expect(off().hidden).toBe(false)
+  off().querySelector('button')!.click()
+  expect(actions.taskbarSettings).toHaveBeenCalledOnce()
+  // Without room the icons may be at the left, and then nobody knows.
+  for (const s of [inTaskbar({ widgets: true, fits: true }, true), inTaskbar({ widgets: false, fits: false }, true), inTaskbar({ widgets: false, fits: true }, false), inTaskbar(null, true)]) {
+    update(s)
+    expect(off().hidden).toBe(true)
+  }
+})
+
 it('says when there is no room in the taskbar', () => {
   const note = (): HTMLElement => root.querySelector('#no-room')!
   update(inTaskbar({ widgets: true, fits: false }, true))

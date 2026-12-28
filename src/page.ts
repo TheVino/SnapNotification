@@ -201,18 +201,24 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
     bar.setAttribute('aria-hidden', 'true')
     return el('div', { className: 'picture' }, text(name), bar)
   }
-  const openTaskbar = el('button', { type: 'button', name: 'taskbar_settings' }, text('widgetsOpen'))
-  openTaskbar.addEventListener('click', () => actions.taskbarSettings())
+  function taskbarButton(name: string): HTMLElement {
+    const button = el('button', { type: 'button', name }, text('widgetsOpen'))
+    button.addEventListener('click', () => actions.taskbarSettings())
+    return button
+  }
+  const openTaskbar = taskbarButton('taskbar_settings')
   const how = text('widgetsHow', 'p')
   how.id = 'widgets-how'
   openTaskbar.setAttribute('aria-describedby', how.id)
   const help = el('div', { id: 'widgets-help', className: 'row' },
     text('widgetsTitle', 'p'), picture('before', true), picture('after', false), how, openTaskbar)
+  const off = el('div', { id: 'widgets-off', className: 'row' }, text('widgetsOff'), taskbarButton('widgets_back'))
 
   function showTaskbar(): void {
     sound.querySelector('input')!.disabled = !settings.taskbar_media
     noRoom.hidden = !settings.taskbar_media || taskbar?.fits !== false
     help.hidden = !settings.taskbar_media || !taskbar?.widgets
+    off.hidden = !settings.taskbar_media || !taskbar?.fits || taskbar.widgets
   }
 
   const byId = (id: string): Theme => state.themes.find((c) => c.id === id)!
@@ -234,7 +240,7 @@ export function build(root: HTMLElement, state: State, actions: Actions): (state
       reset),
     el('section', {}, text('taskbar', 'h2'),
       flag('taskbar_media', 'taskbarMedia'),
-      sound, noRoom, help),
+      sound, noRoom, help, off),
     el('section', {}, text('app', 'h2'),
       group('language', 'row choice', radios('lang', 'pt', 'Português'), radios('lang', 'en', 'English')),
       toggle('autostart', 'autostart', (s) => s.autostart, actions.autostart),
