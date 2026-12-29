@@ -53,7 +53,7 @@ The release files are built by GitHub's servers from this repository, not on the
 1. **The file is exactly the one published here.** Open PowerShell in the folder where you saved it and run:
 
    ```powershell
-   Get-FileHash .\SnapNotification_1.1.0_x64-setup.exe
+   Get-FileHash .\SnapNotification_1.1.1_x64-setup.exe
    ```
 
    Compare the long code it prints with the line for the same file in `SHA256SUMS.txt` on the release page. Upper or lower case does not matter. If one character differs, do not run the file.
@@ -61,7 +61,7 @@ The release files are built by GitHub's servers from this repository, not on the
 2. **GitHub built the file from this code** (for people who use the [GitHub CLI](https://cli.github.com/)):
 
    ```
-   gh attestation verify SnapNotification_1.1.0_x64-setup.exe --repo TheVino/SnapNotification
+   gh attestation verify SnapNotification_1.1.1_x64-setup.exe --repo TheVino/SnapNotification
    ```
 
 Both checks work the same way for the `.zip`.

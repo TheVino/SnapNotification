@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- Volume mixer: programs made with WebView2 have their own row, with their own name, icon, volume and mute. Before, they were all joined under "Microsoft Edge WebView2".
+- Volume mixer: programs from the Microsoft Store, such as WhatsApp, show their own name and icon instead of a generic one.
+
 ## 1.1.0
 
 - New: volume mixer. The arrow beside the volume shows each program that uses sound, with its own volume and mute.

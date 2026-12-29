@@ -1,6 +1,6 @@
 {
   "name": "snapnotification",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Windows volume, media and lock-key flyout (Tauri + native Rust)",
   "private": true,
   "license": "MIT",
