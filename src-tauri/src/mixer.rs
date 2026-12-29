@@ -12,9 +12,9 @@ use std::time::Duration;
 use windows::{
     Win32::{
         Foundation::*,
-        Graphics::Imaging::*,
+        Graphics::{Gdi::DeleteObject, Imaging::*},
         Media::Audio::*,
-        Storage::FileSystem::*,
+        Storage::{FileSystem::*, Packaging::Appx::*},
         System::{Com::*, Diagnostics::ToolHelp::*, Threading::*},
         UI::{Shell::*, WindowsAndMessaging::DestroyIcon},
     },
@@ -161,8 +161,14 @@ impl Programs {
                 return (id.into(), None);
             }
             let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let name = description(id).filter(|d| !d.trim().is_empty()).unwrap_or(stem);
-            (name, icon(id).ok().map(Arc::new))
+            // Some compilers fill it in with the name of the file, which says nothing.
+            let described = description(id).filter(|d| !d.trim().is_empty() && *d != stem);
+            if described.is_none()
+                && let Some(Ok((name, icon))) = package(id).map(store)
+            {
+                return (name, Some(Arc::new(icon)));
+            }
+            (described.unwrap_or(stem), icon(id).ok().map(Arc::new))
         })
     }
 
@@ -337,6 +343,50 @@ fn description(path: &str) -> Option<String> {
     }
 }
 
+/// The full name of the Store package a program came in.
+fn package(path: &str) -> Option<&str> {
+    let mut folders = path.split('\\');
+    folders.find(|f| f.eq_ignore_ascii_case("WindowsApps"))?;
+    folders.next()
+}
+
+/// Name and icon from the Start menu: a Store program may have neither in its file.
+fn store(package: &str) -> Result<(String, Cover)> {
+    unsafe {
+        let mut info = std::ptr::null_mut();
+        OpenPackageInfoByFullName(&HSTRING::from(package), None, &mut info).ok()?;
+        let mut bytes = 0;
+        let _ = GetPackageApplicationIds(info, &mut bytes, None, None);
+        // An array of pointers, then the texts. In `usize` units so that the pointers are aligned.
+        let mut data = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
+        let mut count = 0;
+        let buffer = Some(data.as_mut_ptr() as *mut u8);
+        let read = GetPackageApplicationIds(info, &mut bytes, buffer, Some(&mut count));
+        let _ = ClosePackageInfo(info);
+        read.ok()?;
+        if count == 0 {
+            return Err(E_FAIL.into());
+        }
+        // ponytail: the first program of the package; look for the right one if a suite needs it.
+        let id = PCWSTR(data[0] as *const u16).to_string()?;
+        let item: IShellItem2 =
+            SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None)?;
+        let text = item.GetDisplayName(SIGDN_NORMALDISPLAY)?;
+        let name = text.to_string();
+        CoTaskMemFree(Some(text.0 as *const _));
+        let size = SIZE { cx: 48, cy: 48 };
+        let picture = item.cast::<IShellItemImageFactory>()?.GetImage(size, SIIGBF_ICONONLY)?;
+        let cover = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+            .and_then(|wic: IWICImagingFactory| {
+                let alpha = WICBitmapUsePremultipliedAlpha;
+                let bitmap = wic.CreateBitmapFromHBITMAP(picture, Default::default(), alpha)?;
+                to_cover(&wic, &bitmap.cast()?)
+            });
+        let _ = DeleteObject(picture.into());
+        Ok((name?, cover?))
+    }
+}
+
 fn icon(path: &str) -> Result<Cover> {
     unsafe {
         let mut info = SHFILEINFOW::default();
@@ -422,6 +472,16 @@ mod tests {
         let endless =
             |pid| Some(Process { parent: pid + 1, created: 1000 - pid as u64, webview: true });
         assert_eq!(host(1, endless), None);
+    }
+
+    #[test]
+    fn a_store_program_is_known_by_its_folder() {
+        let app = "5319275A.WhatsAppDesktop_2.2645.101.0_x64__cv1g1gvanyjgm";
+        let at = |folder| format!("C:\\Program Files\\{folder}\\{app}\\WhatsApp.Root.exe");
+        assert_eq!(package(&at("WindowsApps")), Some(app));
+        assert_eq!(package(&at("windowsapps")), Some(app));
+        assert_eq!(package(&at("Other")), None);
+        assert_eq!(package("C:\\Program Files\\WindowsApps"), None);
     }
 
     /// Needs a playback device.
