@@ -3,6 +3,7 @@ use crate::flyout::{self, Show};
 use crate::labels::label;
 use crate::media::{Cover, to_cover};
 use crate::settings::Lang;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -14,13 +15,15 @@ use windows::{
         Graphics::Imaging::*,
         Media::Audio::*,
         Storage::FileSystem::*,
-        System::{Com::*, Threading::*},
+        System::{Com::*, Diagnostics::ToolHelp::*, Threading::*},
         UI::{Shell::*, WindowsAndMessaging::DestroyIcon},
     },
     core::*,
 };
 
 const SYSTEM: &str = "system";
+/// Plays the sound of every program made with WebView2.
+const WEBVIEW: &str = "msedgewebview2.exe";
 
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
@@ -194,6 +197,19 @@ fn sessions() -> Result<Vec<(String, ISimpleAudioVolume)>> {
         let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
         let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
         let list = manager.GetSessionEnumerator()?;
+        let table = OnceCell::new(); // read only if a WebView2 process has a session
+        let program = |pid| -> Result<String> {
+            let own = path(pid)?;
+            if !Path::new(&own).file_name().is_some_and(|n| n.eq_ignore_ascii_case(WEBVIEW)) {
+                return Ok(own);
+            }
+            let table = table.get_or_init(processes);
+            let above = host(pid, |pid| {
+                let &(parent, webview) = table.get(&pid)?;
+                Some(Process { parent, created: created(pid)?, webview })
+            });
+            Ok(above.and_then(|pid| path(pid).ok()).unwrap_or(own))
+        };
         let one = |n| -> Result<Option<(String, ISimpleAudioVolume)>> {
             let session: IAudioSessionControl2 = list.GetSession(n)?.cast()?;
             if session.GetState()? == AudioSessionStateExpired {
@@ -206,12 +222,70 @@ fn sessions() -> Result<Vec<(String, ISimpleAudioVolume)>> {
                 if pid == GetCurrentProcessId() {
                     return Ok(None); // our visualizer only listens
                 }
-                path(pid).unwrap_or_else(|_| format!("PID {pid}"))
+                program(pid).unwrap_or_else(|_| format!("PID {pid}"))
             };
             Ok(Some((id, session.cast()?)))
         };
         // One that vanishes meanwhile does not spoil the others.
         Ok((0..list.GetCount()?).filter_map(|n| one(n).ok().flatten()).collect())
+    }
+}
+
+/// What the way up from a WebView2 process needs to know of each process.
+#[derive(Clone, Copy)]
+struct Process {
+    parent: u32,
+    created: u64,
+    webview: bool,
+}
+
+/// The program that a WebView2 process works for: the first one above it that is not WebView2.
+fn host(pid: u32, find: impl Fn(u32) -> Option<Process>) -> Option<u32> {
+    let mut child = find(pid)?;
+    for _ in 0..8 {
+        let parent = find(child.parent)?;
+        if parent.created >= child.created {
+            return None; // the real parent is gone and its number was used again
+        }
+        if !parent.webview {
+            return Some(child.parent);
+        }
+        child = parent;
+    }
+    None
+}
+
+/// Parent of every process, and whether it is WebView2.
+fn processes() -> HashMap<u32, (u32, bool)> {
+    let mut all = HashMap::new();
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
+        let mut p =
+            PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(list, &mut p);
+        while more.is_ok() {
+            let end = p.szExeFile.iter().position(|c| *c == 0).unwrap_or(p.szExeFile.len());
+            let name = String::from_utf16_lossy(&p.szExeFile[..end]);
+            all.insert(
+                p.th32ProcessID,
+                (p.th32ParentProcessID, name.eq_ignore_ascii_case(WEBVIEW)),
+            );
+            more = Process32NextW(list, &mut p);
+        }
+        let _ = CloseHandle(list);
+    }
+    all
+}
+
+/// When a process began, in units that only serve to compare.
+fn created(pid: u32) -> Option<u64> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let [mut start, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+        let read = GetProcessTimes(process, &mut start, &mut exit, &mut kernel, &mut user);
+        let _ = CloseHandle(process);
+        read.ok()?;
+        Some((start.dwHighDateTime as u64) << 32 | start.dwLowDateTime as u64)
     }
 }
 
@@ -317,6 +391,37 @@ mod tests {
     fn a_real_program_tells_its_name() {
         let name = description("C:\\Windows\\explorer.exe").unwrap();
         assert!(name.contains("Windows") && !name.contains('\0'), "{name:?}");
+    }
+
+    #[test]
+    fn a_webview2_process_belongs_to_the_program_above_it() {
+        let up = |table: &[(u32, u32, u64, bool)], pid| {
+            host(pid, |pid| {
+                let &(_, parent, created, webview) = table.iter().find(|p| p.0 == pid)?;
+                Some(Process { parent, created, webview })
+            })
+        };
+        // Program, its browser, the audio service of the browser; and a second program.
+        let mut all = vec![
+            (10, 1, 100, false),
+            (20, 10, 200, true),
+            (30, 20, 300, true),
+            (11, 1, 110, false),
+            (21, 11, 210, true),
+        ];
+        assert_eq!((up(&all, 30), up(&all, 20), up(&all, 21)), (Some(10), Some(10), Some(11)));
+        // Windows gave the number of the closed program to a newer one.
+        all[0].2 = 250;
+        assert_eq!(up(&all, 30), None);
+        all.remove(0);
+        assert_eq!(up(&all, 30), None); // the program is gone
+        assert_eq!(up(&all, 99), None);
+        // Loops, even with damaged times.
+        assert_eq!(up(&[(5, 5, 100, true)], 5), None);
+        assert_eq!(up(&[(5, 6, 100, true), (6, 5, 100, true)], 5), None);
+        let endless =
+            |pid| Some(Process { parent: pid + 1, created: 1000 - pid as u64, webview: true });
+        assert_eq!(host(1, endless), None);
     }
 
     /// Needs a playback device.
